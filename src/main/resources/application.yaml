@@ -12,4 +12,3 @@ spring:
 br:
   openbanking:
     mode: ${OPEN_BANKING_MODE:MOCK}
-    app-deep-link-base: ${OPEN_BANKING_APP_DEEP_LINK_BASE:}

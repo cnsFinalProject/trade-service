@@ -6,7 +6,6 @@ import com.br.trade.dto.openbanking.OpenBankingMode;
 import com.br.trade.dto.openbanking.RegistrationPurpose;
 import com.br.trade.dto.openbanking.StartRegistrationRequest;
 import com.br.trade.dto.openbanking.StartRegistrationResponse;
-import com.br.trade.repository.OpenBankingUserTokenRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -19,9 +18,6 @@ import org.springframework.stereotype.Service;
 public class OpenBankingRegistrationService {
 
     private final OpenBankingProperties openBankingProperties;
-    // TESTBED(P6~P7) 자리: 토큰 보관 · state 저장. MOCK에서는 쓰지 않는다.
-    private final OpenBankingUserTokenRepository openBankingUserTokenRepository;
-    private final RegistrationStateStore registrationStateStore;
 
     /**
      * API-TR-11: 계좌 등록 시작.

@@ -8,15 +8,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @ConfigurationProperties(prefix = "br.openbanking")
 public record OpenBankingProperties(
-        OpenBankingMode mode,
-        String appDeepLinkBase
+        OpenBankingMode mode
 ) {
     public OpenBankingProperties {
         if (mode == null) {
             mode = OpenBankingMode.MOCK;
-        }
-        if (appDeepLinkBase == null) {
-            appDeepLinkBase = "";
         }
     }
 }

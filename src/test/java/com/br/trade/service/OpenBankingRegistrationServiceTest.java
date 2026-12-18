@@ -1,7 +1,6 @@
 package com.br.trade.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
 
 import com.br.common.auth.AuthUser;
 import com.br.common.auth.UserRole;
@@ -10,16 +9,13 @@ import com.br.trade.dto.openbanking.OpenBankingMode;
 import com.br.trade.dto.openbanking.RegistrationPurpose;
 import com.br.trade.dto.openbanking.StartRegistrationRequest;
 import com.br.trade.dto.openbanking.StartRegistrationResponse;
-import com.br.trade.repository.OpenBankingUserTokenRepository;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 class OpenBankingRegistrationServiceTest {
 
     private final OpenBankingRegistrationService service = new OpenBankingRegistrationService(
-            new OpenBankingProperties(OpenBankingMode.MOCK, ""),
-            mock(OpenBankingUserTokenRepository.class),
-            mock(RegistrationStateStore.class)
+            new OpenBankingProperties(OpenBankingMode.MOCK)
     );
     private final AuthUser user = new AuthUser(1L, UserRole.USER, null, null);
 
