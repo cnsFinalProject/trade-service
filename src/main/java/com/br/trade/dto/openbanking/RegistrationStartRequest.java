@@ -5,7 +5,7 @@ import jakarta.validation.constraints.NotNull;
 /**
  * API-TR-11 요청 본문.
  */
-public record StartRegistrationRequest(
+public record RegistrationStartRequest(
         @NotNull RegistrationPurpose purpose
 ) {
 }

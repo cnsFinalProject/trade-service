@@ -7,7 +7,7 @@ import java.time.Instant;
  * TESTBED일 때만 authorizeUrl · state · expiresAt을 채운다.
  * MOCK이면 registered=true, TESTBED이면 registered=false.
  */
-public record StartRegistrationResponse(
+public record RegistrationResponse(
         OpenBankingMode mode,
         String authorizeUrl,
         String state,

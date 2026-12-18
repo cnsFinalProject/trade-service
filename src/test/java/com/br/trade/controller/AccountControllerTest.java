@@ -11,18 +11,18 @@ import com.br.common.auth.CurrentUserArgumentResolver;
 import com.br.common.error.GlobalExceptionHandler;
 import com.br.common.web.GatewayHeaders;
 import com.br.trade.dto.openbanking.OpenBankingMode;
-import com.br.trade.dto.openbanking.StartRegistrationResponse;
-import com.br.trade.service.OpenBankingRegistrationService;
+import com.br.trade.dto.openbanking.RegistrationResponse;
+import com.br.trade.service.AccountService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-class OpenBankingRegistrationControllerTest {
+class AccountControllerTest {
 
-    private final OpenBankingRegistrationService service = mock(OpenBankingRegistrationService.class);
+    private final AccountService service = mock(AccountService.class);
     private final MockMvc mockMvc = MockMvcBuilders
-            .standaloneSetup(new OpenBankingRegistrationController(service))
+            .standaloneSetup(new AccountController(service))
             .setControllerAdvice(new GlobalExceptionHandler())
             .setCustomArgumentResolvers(new CurrentUserArgumentResolver())
             .build();
@@ -30,7 +30,7 @@ class OpenBankingRegistrationControllerTest {
     @Test
     void 정상_요청이면_201과_응답_칸_5개를_준다() throws Exception {
         when(service.startRegistration(any(), any()))
-                .thenReturn(new StartRegistrationResponse(OpenBankingMode.MOCK, null, null, null, true));
+                .thenReturn(new RegistrationResponse(OpenBankingMode.MOCK, null, null, null, true));
 
         mockMvc.perform(post("/api/v1/openbanking/registrations")
                         .header(GatewayHeaders.USER_ID, "1")
