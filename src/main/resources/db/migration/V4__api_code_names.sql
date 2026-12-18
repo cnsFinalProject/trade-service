@@ -13,6 +13,25 @@ ALTER TABLE tb_rmt_t
   ADD CONSTRAINT ck_rmt_schdl CHECK (prps_cd <> 'DISBURSE' OR (schdl_cn IS NOT NULL AND JSON_TYPE(schdl_cn) = 'ARRAY' AND JSON_LENGTH(schdl_cn) >= 1)),
   ADD CONSTRAINT ck_rmt_prps_cd CHECK (prps_cd IN ('DISBURSE', 'REPAY'));
 
+-- -----------------------------------------------------------------------------------------------------
+-- tb_rpmt_prnmnt_noti_t · 상환예정알림거래
+--   연체 때 빌린 사람이 보내는 날짜 알림과 빌려준 사람의 답 (API-TR-08 · 09 · 10, 12-18). 조건과 연체 상태는
+--   바꾸지 않는다. 고쳐 보내면 새 줄이고 옛 줄은 남는다(추가만, 답만 한 번 채움)
+--
+-- 열 설명
+--   sn               날짜 알림 ID (API OverdueNote.noteId)
+--   ctrt_sn          계약 [→ contract_db.tb_ctrt_m.sn, 다른 서비스라 값만 저장]
+--   rqstr_sn         보낸 회원 (연체된 빌린 사람) [→ user_db.tb_mbr_m.sn, 다른 서비스라 값만 저장]
+--   rpmt_prnmnt_ymd  갚을 날짜 (API payDate)
+--   rsn_cn           사정 (API reason, 50자까지, 선택)
+--   msg_cn           보낼 말 (API message, 선택. 길이는 API에 없어 변경 요청의 보낼
+--                    말(tb_chg_dmnd_t.rsn_cn)과 같은 200자로 둠)
+--   arg_inst_cn      보낼 때 밀려 있던 회차 (API installments[]: installmentId · label
+--                    · dueDate · amount). 뒤에 갚아도 바꾸지 않는 사본
+--   rspns_cd         빌려준 사람의 답 (API answer): ACK (알겠어요) / DECLINE (거절하기). 답
+--                    전이면 NULL
+--   rspns_dt         답한 시각 (API answeredAt)
+-- -----------------------------------------------------------------------------------------------------
 CREATE TABLE tb_rpmt_prnmnt_noti_t (
   sn               BIGINT        NOT NULL  AUTO_INCREMENT                 COMMENT '일련번호',
   ctrt_sn          BIGINT        NOT NULL                                 COMMENT '계약일련번호',
