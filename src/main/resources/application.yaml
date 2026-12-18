@@ -7,3 +7,8 @@ spring:
       connection-init-sql: SET time_zone = '+00:00'
   jpa:
     open-in-view: false
+
+# 오픈뱅킹 계좌 등록(API-TR-11, TESTBED의 TR-12는 P6~P7). 비밀값·주소는 환경 변수로만 주입한다.
+br:
+  openbanking:
+    mode: ${OPEN_BANKING_MODE:MOCK}
