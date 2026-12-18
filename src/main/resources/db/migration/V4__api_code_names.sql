@@ -19,7 +19,7 @@ CREATE TABLE tb_rpmt_prnmnt_noti_t (
   rqstr_sn         BIGINT        NOT NULL                                 COMMENT '요청자일련번호',
   rpmt_prnmnt_ymd  DATE          NOT NULL                                 COMMENT '상환예정일자',
   rsn_cn           VARCHAR(50)   NULL                                     COMMENT '사유내용',
-  msg_cn           VARCHAR(100)  NULL                                     COMMENT '메시지내용',
+  msg_cn           VARCHAR(200)  NULL                                     COMMENT '메시지내용',
   arg_inst_cn      JSON          NOT NULL                                 COMMENT '연체회차내용',
   rspns_cd         VARCHAR(10)   NULL                                     COMMENT '응답코드',
   rspns_dt         DATETIME(3)   NULL                                     COMMENT '응답일시',
