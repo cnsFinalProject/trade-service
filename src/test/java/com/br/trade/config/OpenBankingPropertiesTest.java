@@ -4,9 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.br.trade.dto.openbanking.OpenBankingMode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class OpenBankingPropertiesTest {
+
+    private static final String FAKE_KEY = "fake-test-key-0000";
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withUserConfiguration(OpenBankingConfig.class);
@@ -24,5 +30,45 @@ class OpenBankingPropertiesTest {
         contextRunner.withPropertyValues("br.openbanking.mode=TESTBED")
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure().rootCause().hasMessageContaining("TESTBED"));
+    }
+
+    @Test
+    void 주소와_키가_비어_있어도_서버는_켜지고_경고만_남긴다(CapturedOutput output) {
+        contextRunner.run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(output).contains("NOD_OPENBANKING_BASE_URL").contains("NOD_OPENBANKING_API_KEY");
+        });
+    }
+
+    @Test
+    void 주소와_키가_있으면_경고를_남기지_않는다(CapturedOutput output) {
+        contextRunner.withPropertyValues(
+                        "br.openbanking.base-url=http://localhost:9999",
+                        "br.openbanking.api-key=" + FAKE_KEY)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(output).doesNotContain("NOD_OPENBANKING_BASE_URL").doesNotContain("NOD_OPENBANKING_API_KEY");
+                });
+    }
+
+    @Test
+    void 이용기관코드를_주지_않으면_기본값을_쓴다() {
+        contextRunner.withPropertyValues("br.openbanking.org-code=")
+                .run(context -> assertThat(context.getBean(OpenBankingProperties.class).orgCode())
+                        .isEqualTo("M202612345"));
+    }
+
+    @Test
+    void 이용기관코드가_10자가_아니면_서버가_시작할_때_멈춘다() {
+        contextRunner.withPropertyValues("br.openbanking.org-code=M2026")
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().rootCause().hasMessageContaining("org-code"));
+    }
+
+    @Test
+    void 설정을_문자열로_찍어도_키_값은_나오지_않는다() {
+        OpenBankingProperties properties = new OpenBankingProperties(null, "http://localhost:9999", FAKE_KEY, null);
+
+        assertThat(properties.toString()).doesNotContain(FAKE_KEY).contains("****");
     }
 }
