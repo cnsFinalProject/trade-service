@@ -8,6 +8,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.web.client.RestClient;
 
 @ExtendWith(OutputCaptureExtension.class)
 class OpenBankingPropertiesTest {
@@ -15,6 +16,7 @@ class OpenBankingPropertiesTest {
     private static final String FAKE_KEY = "fake-test-key-0000";
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
+            .withBean(RestClient.Builder.class, RestClient::builder)
             .withUserConfiguration(OpenBankingConfig.class);
 
     @Test
