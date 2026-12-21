@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.br.trade.dto.openbanking.OpenBankingMode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -63,6 +65,14 @@ class OpenBankingPropertiesTest {
     @Test
     void 이용기관코드가_10자가_아니면_서버가_시작할_때_멈춘다() {
         contextRunner.withPropertyValues("br.openbanking.org-code=M2026")
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().rootCause().hasMessageContaining("org-code"));
+    }
+
+    @ParameterizedTest(name = "[{0}]")
+    @ValueSource(strings = {"M2026-1234", "M2026 1234"})
+    void 이용기관코드에_하이픈이나_공백이_있으면_10자여도_서버가_시작할_때_멈춘다(String orgCode) {
+        contextRunner.withPropertyValues("br.openbanking.org-code=" + orgCode)
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure().rootCause().hasMessageContaining("org-code"));
     }
