@@ -1,6 +1,7 @@
 package com.br.trade.service;
 
 import com.br.trade.config.OpenBankingProperties;
+import java.util.Locale;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
@@ -30,6 +31,7 @@ public class BankTranIdGenerator {
         if (serial < 1 || serial > MAX_SERIAL) {
             throw new IllegalStateException("bank_tran_id 일련번호가 9자리 범위를 벗어났습니다: " + serial);
         }
-        return orgCode + "U" + String.format("%09d", serial);
+        // 서버 언어 설정(예: 아랍어)에 따라 다른 숫자 글자가 나오지 않게 고정한다
+        return orgCode + "U" + String.format(Locale.ROOT, "%09d", serial);
     }
 }

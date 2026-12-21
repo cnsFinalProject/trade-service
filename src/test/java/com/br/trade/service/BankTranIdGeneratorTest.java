@@ -7,6 +7,7 @@ import com.br.trade.config.OpenBankingProperties;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -46,6 +47,18 @@ class BankTranIdGeneratorTest {
         String id = generator.next();
 
         assertThat(id).hasSize(20).isEqualTo("M202612345U000000001");
+    }
+
+    @Test
+    void 서버_기본_언어가_아랍어여도_일련번호는_0부터_9까지_숫자로_나온다() {
+        Locale original = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"));
+
+            assertThat(generator.next()).isEqualTo("M202612345U000000001");
+        } finally {
+            Locale.setDefault(original);
+        }
     }
 
     @Test
