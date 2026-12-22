@@ -13,6 +13,6 @@ spring:
 br:
   openbanking:
     mode: ${OPEN_BANKING_MODE:MOCK}
-    base-url: ${NOD_OPENBANKING_BASE_URL:}
-    api-key: ${NOD_OPENBANKING_API_KEY:}
-    org-code: ${NOD_OPENBANKING_ORG_CODE:M202612345}
+    base-url: ${OPENBANKING_BASE_URL:}
+    api-key: ${OPENBANKING_API_KEY:}
+    org-code: ${OPENBANKING_ORG_CODE:M202612345}

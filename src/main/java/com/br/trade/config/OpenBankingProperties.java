@@ -42,10 +42,10 @@ public record OpenBankingProperties(
             throw new IllegalStateException("br.openbanking.org-code는 영문 · 숫자 10자여야 합니다.");
         }
         if (!StringUtils.hasText(baseUrl)) {
-            log.warn("br.openbanking.base-url(NOD_OPENBANKING_BASE_URL)이 비어 있습니다. 오픈뱅킹 호출은 실패합니다.");
+            log.warn("br.openbanking.base-url(OPENBANKING_BASE_URL)이 비어 있습니다. 오픈뱅킹 호출은 실패합니다.");
         }
         if (!StringUtils.hasText(apiKey)) {
-            log.warn("br.openbanking.api-key(NOD_OPENBANKING_API_KEY)가 비어 있습니다. 오픈뱅킹 호출은 401로 거절됩니다.");
+            log.warn("br.openbanking.api-key(OPENBANKING_API_KEY)가 비어 있습니다. 오픈뱅킹 호출은 401로 거절됩니다.");
         }
     }
 

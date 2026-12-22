@@ -40,7 +40,7 @@ class OpenBankingPropertiesTest {
     void 주소와_키가_비어_있어도_서버는_켜지고_경고만_남긴다(CapturedOutput output) {
         contextRunner.run(context -> {
             assertThat(context).hasNotFailed();
-            assertThat(output).contains("NOD_OPENBANKING_BASE_URL").contains("NOD_OPENBANKING_API_KEY");
+            assertThat(output).contains("OPENBANKING_BASE_URL").contains("OPENBANKING_API_KEY");
         });
     }
 
@@ -51,7 +51,7 @@ class OpenBankingPropertiesTest {
                         "br.openbanking.api-key=" + FAKE_KEY)
                 .run(context -> {
                     assertThat(context).hasNotFailed();
-                    assertThat(output).doesNotContain("NOD_OPENBANKING_BASE_URL").doesNotContain("NOD_OPENBANKING_API_KEY");
+                    assertThat(output).doesNotContain("OPENBANKING_BASE_URL").doesNotContain("OPENBANKING_API_KEY");
                 });
     }
 
