@@ -5,6 +5,12 @@ spring:
     hikari:
       # DB 기본값(CURRENT_TIMESTAMP · ON UPDATE)으로 채워지는 시각 열도 UTC로 들어가게 세션 시간대를 맞춘다
       connection-init-sql: SET time_zone = '+00:00'
+  kafka:
+    consumer:
+      # 서비스마다 달라야 한 토픽을 여러 서비스가 각자 받는다
+      group-id: ${spring.application.name}
+      # 읽은 위치 기록이 없으면 남은 가장 오래된 이벤트부터 읽는다
+      auto-offset-reset: earliest
   jpa:
     open-in-view: false
 
