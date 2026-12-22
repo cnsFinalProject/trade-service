@@ -25,10 +25,16 @@ public class OpenBankingConfig {
     /** Boot가 준 builder(호출 기록 자동)에 시간 제한과 재시도 없음만 더한다. */
     @Bean
     OpenBankingClient openBankingClient(RestClient.Builder builder, OpenBankingProperties properties) {
+        return new OpenBankingClient(builder.requestFactory(requestFactory()), properties);
+    }
+
+    /** 응답 대기와, 연결 풀이 다 찼을 때 빈 연결을 기다리는 시간(기본 3분)도 2초로 막는다. */
+    static HttpComponentsClientHttpRequestFactory requestFactory() {
         HttpComponentsClientHttpRequestFactory requestFactory =
                 new HttpComponentsClientHttpRequestFactory(httpClient(SystemDefaultDnsResolver.INSTANCE));
+        requestFactory.setConnectionRequestTimeout(TIMEOUT);
         requestFactory.setReadTimeout(TIMEOUT);
-        return new OpenBankingClient(builder.requestFactory(requestFactory), properties);
+        return requestFactory;
     }
 
     /**
