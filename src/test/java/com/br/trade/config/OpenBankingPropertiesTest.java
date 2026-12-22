@@ -77,6 +77,17 @@ class OpenBankingPropertiesTest {
                         .getFailure().rootCause().hasMessageContaining("org-code"));
     }
 
+    @ParameterizedTest(name = "[{index}]")
+    @ValueSource(strings = {
+            FAKE_KEY + "\n", FAKE_KEY + "\r\n", FAKE_KEY + " ",
+            "\n" + FAKE_KEY, "\r\n" + FAKE_KEY, " " + FAKE_KEY,
+            " \r\n" + FAKE_KEY + "\r\n "})
+    void 키_앞뒤의_공백과_줄바꿈은_떼고_저장한다(String apiKey) {
+        OpenBankingProperties properties = new OpenBankingProperties(null, "http://localhost:9999", apiKey, null);
+
+        assertThat(properties.apiKey()).isEqualTo(FAKE_KEY);
+    }
+
     @Test
     void 설정을_문자열로_찍어도_키_값은_나오지_않는다() {
         OpenBankingProperties properties = new OpenBankingProperties(null, "http://localhost:9999", FAKE_KEY, null);

@@ -44,6 +44,10 @@ public record OpenBankingProperties(
         if (!StringUtils.hasText(baseUrl)) {
             log.warn("br.openbanking.base-url(OPENBANKING_BASE_URL)이 비어 있습니다. 오픈뱅킹 호출은 실패합니다.");
         }
+        // 받는 쪽도 설정 키를 strip()해서 비교한다. 줄바꿈이 남으면 헤더에 넣을 수 없어 요청이 실패한다
+        if (apiKey != null) {
+            apiKey = apiKey.strip();
+        }
         if (!StringUtils.hasText(apiKey)) {
             log.warn("br.openbanking.api-key(OPENBANKING_API_KEY)가 비어 있습니다. 오픈뱅킹 호출은 401로 거절됩니다.");
         }
