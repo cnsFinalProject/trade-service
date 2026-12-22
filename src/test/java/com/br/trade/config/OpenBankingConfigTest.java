@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
@@ -65,8 +66,12 @@ class OpenBankingConfigTest {
                 requestFactory.createRequest(uri, HttpMethod.GET).execute();
             }
 
+            long startedAt = System.nanoTime();
             assertThatThrownBy(() -> requestFactory.createRequest(uri, HttpMethod.GET).execute())
                     .isInstanceOf(ConnectionRequestTimeoutException.class);
+            assertThat(Duration.ofNanos(System.nanoTime() - startedAt))
+                    .isGreaterThanOrEqualTo(Duration.ofMillis(1500))
+                    .isLessThan(Duration.ofMillis(3500));
         } finally {
             requestFactory.destroy();
             server.stop(0);
