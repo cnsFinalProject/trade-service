@@ -52,12 +52,17 @@ class BankTranIdGeneratorTest {
     @Test
     void 서버_기본_언어가_아랍어여도_일련번호는_0부터_9까지_숫자로_나온다() {
         Locale original = Locale.getDefault();
+        Locale originalFormat = Locale.getDefault(Locale.Category.FORMAT);
+        Locale originalDisplay = Locale.getDefault(Locale.Category.DISPLAY);
         try {
             Locale.setDefault(Locale.forLanguageTag("ar-EG"));
 
             assertThat(generator.next()).isEqualTo("M202612345U000000001");
         } finally {
+            // setDefault(Locale)이 FORMAT · DISPLAY까지 덮으므로 종류별 값은 그 뒤에 되돌린다
             Locale.setDefault(original);
+            Locale.setDefault(Locale.Category.FORMAT, originalFormat);
+            Locale.setDefault(Locale.Category.DISPLAY, originalDisplay);
         }
     }
 
