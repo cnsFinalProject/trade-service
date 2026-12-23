@@ -20,7 +20,7 @@ repositories {
 
 ext {
 	set('springCloudVersion', '2026.0.0') // Spring Boot 4.2.x 와 짝
-	set('commonVersion', 'v0.3.0')        // cnsFinalProject/common 태그
+	set('commonVersion', 'v0.5.0')        // cnsFinalProject/common 태그
 }
 
 dependencyManagement {
