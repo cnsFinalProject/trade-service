@@ -29,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -124,7 +125,7 @@ class AccountQueryServiceTest {
                 .andExpect(jsonPath("$.items[0].maskedNumber").value(MASKED_NUMBER))
                 .andExpect(jsonPath("$.items[0].holderName").value(NAME))
                 .andExpect(jsonPath("$.items[0].fintechUseNum").value(FINTECH_USE_NUM));
-        assertThat(user.calls("/internal/users/")).isZero();
+        assertThat(user.calls("/internal/users/")).isEqualTo(1);
         assertThat(openBanking.calls("/mock/users/lookup")).isZero();
         assertThat(openBanking.lastQuery).isEqualTo("user_seq_no=" + USER_SEQ_NO);
     }
@@ -140,7 +141,7 @@ class AccountQueryServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"PENDING", "ACTIVE"})
-    void 짝이_없으면_만들어_저장하고_두_번째부터는_다시_찾지_않는다(String userStatus, CapturedOutput output) throws Exception {
+    void 짝이_없으면_만들어_저장하고_두_번째부터는_회원_상태만_다시_본다(String userStatus, CapturedOutput output) throws Exception {
         user.add("/internal/users/", 200, summary(userStatus));
 
         call(USER_ID).andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1));
@@ -149,23 +150,51 @@ class AccountQueryServiceTest {
         OpenBankingUserToken saved = repository.findById(USER_ID).orElseThrow();
         assertThat(saved.getUserSeqNo()).isEqualTo(USER_SEQ_NO);
         assertThat(saved.getStatus()).isEqualTo(OpenBankingTokenStatus.LINKED);
-        assertThat(user.calls("/internal/users/")).isEqualTo(1);
+        assertThat(user.calls("/internal/users/")).isEqualTo(2);
         assertThat(openBanking.calls("/mock/users/lookup")).isEqualTo(1);
         assertThat(openBanking.calls("/v2.0/user/me")).isEqualTo(2);
         assertThat(output).contains("짝 새로 만듦 userId=7", "짝 있음 userId=7", "userId=7 계좌 1개");
     }
 
     @Test
-    void 짝의_등록자는_전달된_회원이고_회원_헤더가_없으면_서비스다() throws Exception {
-        mockMvc.perform(get("/internal/bank/accounts").param("userId", "7")
-                .header("X-Service-Token", "test-service-token").header("X-User-Id", "7")).andExpect(status().isOk());
+    void 짝의_등록자와_수정자는_요청한_회원이다() throws Exception {
+        call(USER_ID).andExpect(status().isOk());
+
         OpenBankingUserToken byMember = repository.findById(USER_ID).orElseThrow();
         assertThat(byMember.getCreatedBy()).isEqualTo("MBR:7");
         assertThat(byMember.getUpdatedBy()).isEqualTo("MBR:7");
+    }
 
-        repository.deleteAll();
-        call(USER_ID).andExpect(status().isOk());
-        assertThat(repository.findById(USER_ID).orElseThrow().getCreatedBy()).isEqualTo("SVC:trade-service");
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "abc", "8800002"})
+    void 요청한_회원이_없거나_대상과_다르면_403이고_아무것도_부르거나_저장하지_않는다(String requesterId, CapturedOutput output)
+            throws Exception {
+        call(7700001L, requesterId, "USER").andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        assertThat(user.calls("/internal/users/")).isZero();
+        assertThat(openBanking.calls("/mock/users/lookup")).isZero();
+        assertThat(openBanking.calls("/v2.0/user/me")).isZero();
+        assertThat(repository.count()).isZero();
+        assertThat(output)
+                .contains("X-User-Id " + (requesterId == null || requesterId.isEmpty() ? "없음" : "다름"))
+                .doesNotContain("7700001", "8800002");
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "ADMIN")
+    void 역할이_회원이_아니면_번호가_같아도_403이고_아무것도_부르거나_저장하지_않는다(String role, CapturedOutput output)
+            throws Exception {
+        call(7700001L, "7700001", role).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+
+        assertThat(user.calls("/internal/users/")).isZero();
+        assertThat(openBanking.calls("/mock/users/lookup")).isZero();
+        assertThat(openBanking.calls("/v2.0/user/me")).isZero();
+        assertThat(repository.count()).isZero();
+        assertThat(output).contains("INT-TR-01 거절: 역할 다름").doesNotContain("7700001");
     }
 
     @Test
@@ -198,6 +227,20 @@ class AccountQueryServiceTest {
 
         assertThat(openBanking.calls("/mock/users/lookup")).isZero();
         assertThat(repository.count()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EXPIRED", "SUSPENDED", "WITHDRAWN"})
+    void 짝이_이미_있어도_회원_상태가_맞지_않으면_409이고_오픈뱅킹을_부르지_않는다(String userStatus) throws Exception {
+        link(USER_ID);
+        user.add("/internal/users/", 200, summary(userStatus));
+
+        call(USER_ID).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INVALID_STATE"))
+                .andExpect(jsonPath("$.details.status").value(userStatus));
+
+        assertThat(openBanking.calls("/mock/users/lookup")).isZero();
+        assertThat(openBanking.calls("/v2.0/user/me")).isZero();
     }
 
     @Test
@@ -281,8 +324,19 @@ class AccountQueryServiceTest {
     }
 
     private ResultActions call(long userId) throws Exception {
-        return mockMvc.perform(get("/internal/bank/accounts").param("userId", String.valueOf(userId))
-                .header("X-Service-Token", "test-service-token"));
+        return call(userId, String.valueOf(userId), "USER");
+    }
+
+    private ResultActions call(long userId, String requesterId, String role) throws Exception {
+        var request = get("/internal/bank/accounts").param("userId", String.valueOf(userId))
+                .header("X-Service-Token", "test-service-token");
+        if (requesterId != null) {
+            request.header("X-User-Id", requesterId);
+        }
+        if (role != null) {
+            request.header("X-User-Role", role);
+        }
+        return mockMvc.perform(request);
     }
 
     private void link(long userId) {

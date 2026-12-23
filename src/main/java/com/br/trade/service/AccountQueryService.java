@@ -34,7 +34,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @RequiredArgsConstructor
 public class AccountQueryService {
 
-    private static final Set<String> LINKABLE_STATUSES = Set.of("PENDING", "ACTIVE");
+    private static final Set<String> ALLOWED_STATUSES = Set.of("PENDING", "ACTIVE");
 
     private final OpenBankingUserTokenRepository userTokenRepository;
     private final UserClient userClient;
@@ -42,11 +42,17 @@ public class AccountQueryService {
     private final TransactionTemplate transactionTemplate;
 
     public BankAccountListResponse getAccounts(long userId) {
+        UserSummaryResponse user = userClient.getSummary(userId);
+        if (user.status() == null || !ALLOWED_STATUSES.contains(user.status())) {
+            throw new BusinessException(CommonErrorCode.INVALID_STATE,
+                    user.status() == null ? Map.of() : Map.of("status", user.status()));
+        }
+
         Optional<String> userSeqNo = findLinked(userId);
         if (userSeqNo.isPresent()) {
             log.info("오픈뱅킹 짝 있음 userId={}", userId);
         } else {
-            userSeqNo = link(userId);
+            userSeqNo = link(userId, user.name());
         }
 
         List<BankAccountListResponse.Item> items = userSeqNo
@@ -64,14 +70,8 @@ public class AccountQueryService {
      * 지금은 MOCK으로만 켜진다(TESTBED는 OpenBankingProperties가 시작할 때 막는다).
      * TODO(P6~P7): 테스트베드는 금결원이 짝을 정하므로(API-TR-12) 여기를 타지 않게 한다
      */
-    private Optional<String> link(long userId) {
-        UserSummaryResponse user = userClient.getSummary(userId);
-        if (user.status() == null || !LINKABLE_STATUSES.contains(user.status())) {
-            throw new BusinessException(CommonErrorCode.INVALID_STATE,
-                    user.status() == null ? Map.of() : Map.of("status", user.status()));
-        }
-
-        Optional<String> found = openBankingClient.findUserSeqNo(user.name());
+    private Optional<String> link(long userId, String name) {
+        Optional<String> found = openBankingClient.findUserSeqNo(name);
         if (found.isEmpty()) {
             log.info("오픈뱅킹 짝 못 찾음 userId={}", userId);
             return Optional.empty();
