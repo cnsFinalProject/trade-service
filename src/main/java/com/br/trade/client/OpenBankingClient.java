@@ -25,6 +25,7 @@ public class OpenBankingClient {
 
     static final String API_KEY_HEADER = "X-API-Key";
     private static final String RSP_OK = "A0000";
+    private static final int USER_SEQ_NO_LENGTH = 10; // 금결원 AN(10), opbk_user_no VARCHAR(10)
 
     private final RestClient restClient;
 
@@ -39,21 +40,29 @@ public class OpenBankingClient {
         this.restClient = builder.build();
     }
 
-    /** INT-OB-06 모의 사용자 찾기(모의 전용). 이름이 같은 사용자가 1명이 아니면 비어 있다. */
+    /** INT-OB-06 모의 사용자 찾기(모의 전용). 거절(A0000이 아님, 이름이 같은 사용자가 1명이 아님)이면 비어 있고, 번호가 없거나 10자가 아니면 500. */
     public Optional<String> findUserSeqNo(String userName) {
         UserLookupResponse response = call("INT-OB-06", restClient.post()
                 .uri("/mock/users/lookup")
                 .body(new UserLookupRequest(userName)), UserLookupResponse.class);
-        return RSP_OK.equals(response.rspCode()) ? Optional.ofNullable(response.userSeqNo()) : Optional.empty();
+        if (!RSP_OK.equals(response.rspCode())) {
+            return Optional.empty();
+        }
+        String userSeqNo = response.userSeqNo();
+        if (userSeqNo == null || userSeqNo.length() != USER_SEQ_NO_LENGTH) {
+            log.error("오픈뱅킹 응답 오류 INT-OB-06 user_seq_no가 없거나 {}자가 아님", USER_SEQ_NO_LENGTH);
+            throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
+        }
+        return Optional.of(userSeqNo);
     }
 
-    /** 사용자정보조회. 등록 계좌 목록을 주고, 거절(A0000이 아님)이면 빈 목록이다. */
+    /** 사용자정보조회. 등록 계좌 목록을 주고(없으면 빈 목록), 거절(A0000이 아님)이면 500. */
     public List<UserInfoResponse.Account> getAccounts(String userSeqNo) {
         UserInfoResponse response = call("user/me", restClient.get()
                 .uri("/v2.0/user/me?user_seq_no={userSeqNo}", userSeqNo), UserInfoResponse.class);
         if (!RSP_OK.equals(response.rspCode())) {
-            log.warn("오픈뱅킹 거절 user/me rsp_code={}", response.rspCode());
-            return List.of();
+            log.error("오픈뱅킹 거절 user/me rsp_code={}", response.rspCode());
+            throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
         }
         return response.resList() == null ? List.of() : response.resList();
     }

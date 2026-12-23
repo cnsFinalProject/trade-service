@@ -97,8 +97,13 @@ class OpenBankingClientTest {
     }
 
     @Test
-    void 등록_계좌_조회가_거절되면_빈_목록이다() {
-        assertThat(clientAnswering(json("{\"rsp_code\":\"A0999\"}")).getAccounts("1100000001")).isEmpty();
+    void 등록_계좌_조회가_거절되면_500이다() {
+        assertFails(json("{\"rsp_code\":\"A0999\"}"), CommonErrorCode.INTERNAL_ERROR);
+    }
+
+    @Test
+    void 정상_응답에_계좌_목록이_없으면_빈_목록이다() {
+        assertThat(clientAnswering(json("{\"rsp_code\":\"A0000\"}")).getAccounts("1100000001")).isEmpty();
     }
 
     @Test

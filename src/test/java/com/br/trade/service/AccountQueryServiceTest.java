@@ -219,6 +219,31 @@ class AccountQueryServiceTest {
     }
 
     @Test
+    void 등록_계좌_조회가_거절되면_500이고_계좌를_주지_않는다(CapturedOutput output) throws Exception {
+        link(USER_ID);
+        openBanking.add("/v2.0/user/me", 200, USER_ME_OK.replace("A0000", "A0999"));
+
+        call(USER_ID).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andExpect(jsonPath("$.items").doesNotExist());
+        assertThat(output).contains("오픈뱅킹 거절 user/me rsp_code=A0999");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"rsp_code\":\"A0000\",\"user_seq_no\":\"" + USER_SEQ_NO + "1\"}", // 11자
+            "{\"rsp_code\":\"A0000\"}"})
+    void 찾은_사용자_번호가_없거나_10자가_아니면_500이고_짝을_저장하지_않는다(String lookup) throws Exception {
+        openBanking.add("/mock/users/lookup", 200, lookup);
+
+        call(USER_ID).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"));
+
+        assertThat(repository.count()).isZero();
+        assertThat(openBanking.calls("/v2.0/user/me")).isZero();
+    }
+
+    @Test
     void 처음_두_요청이_동시에_와도_둘_다_성공하고_짝은_하나다() throws Exception {
         // 둘 다 「짝 없음」을 보고 찾기까지 온 뒤에야 답해서 저장이 반드시 겹치게 한다
         openBanking.lookupBarrier = new CyclicBarrier(2);
