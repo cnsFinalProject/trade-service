@@ -156,6 +156,19 @@ class AccountQueryServiceTest {
     }
 
     @Test
+    void 짝의_등록자는_전달된_회원이고_회원_헤더가_없으면_서비스다() throws Exception {
+        mockMvc.perform(get("/internal/bank/accounts").param("userId", "7")
+                .header("X-Service-Token", "test-service-token").header("X-User-Id", "7")).andExpect(status().isOk());
+        OpenBankingUserToken byMember = repository.findById(USER_ID).orElseThrow();
+        assertThat(byMember.getCreatedBy()).isEqualTo("MBR:7");
+        assertThat(byMember.getUpdatedBy()).isEqualTo("MBR:7");
+
+        repository.deleteAll();
+        call(USER_ID).andExpect(status().isOk());
+        assertThat(repository.findById(USER_ID).orElseThrow().getCreatedBy()).isEqualTo("SVC:trade-service");
+    }
+
+    @Test
     void 이름으로_못_찾으면_빈_목록이고_짝을_저장하지_않는다() throws Exception {
         openBanking.add("/mock/users/lookup", 200, LOOKUP_NOT_FOUND);
 
@@ -248,7 +261,7 @@ class AccountQueryServiceTest {
     }
 
     private void link(long userId) {
-        transactionTemplate.executeWithoutResult(status -> repository.insertIfAbsent(userId, USER_SEQ_NO));
+        transactionTemplate.executeWithoutResult(status -> repository.insertIfAbsent(userId, USER_SEQ_NO, "SVC:trade-service"));
     }
 
     private static String summary(String userStatus) {

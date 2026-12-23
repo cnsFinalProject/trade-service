@@ -2,6 +2,7 @@ package com.br.trade.service;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
+import com.br.common.persistence.Auditor;
 import com.br.trade.client.OpenBankingClient;
 import com.br.trade.client.UserClient;
 import com.br.trade.dto.openbanking.BankAccountListResponse;
@@ -77,7 +78,7 @@ public class AccountQueryService {
         }
 
         Integer inserted = transactionTemplate.execute(
-                status -> userTokenRepository.insertIfAbsent(userId, found.get()));
+                status -> userTokenRepository.insertIfAbsent(userId, found.get(), Auditor.current()));
         // 처음 두 요청이 겹치면 늦은 쪽은 0줄이다. 어느 쪽이든 저장된 짝을 다시 읽어 쓴다
         Optional<String> linked = findLinked(userId);
         if (linked.isEmpty()) {

@@ -20,6 +20,8 @@ import org.testcontainers.utility.DockerImageName;
 @Testcontainers
 class OpenBankingUserTokenRepositoryTest {
 
+    private static final String ACTOR = "MBR:1";
+
     @Container
     @ServiceConnection
     static MariaDBContainer mariaDb = new MariaDBContainer(DockerImageName.parse("mariadb:11.4"));
@@ -29,27 +31,29 @@ class OpenBankingUserTokenRepositoryTest {
 
     @Test
     void 짝을_넣으면_LINKED로_저장된다() {
-        assertThat(repository.insertIfAbsent(1L, "1100000001")).isEqualTo(1);
+        assertThat(repository.insertIfAbsent(1L, "1100000001", ACTOR)).isEqualTo(1);
 
         OpenBankingUserToken saved = repository.findById(1L).orElseThrow();
         assertThat(saved.getUserSeqNo()).isEqualTo("1100000001");
         assertThat(saved.getStatus()).isEqualTo(OpenBankingTokenStatus.LINKED);
         assertThat(saved.getCreatedAt()).isNotNull();
+        assertThat(saved.getCreatedBy()).isEqualTo(ACTOR);
+        assertThat(saved.getUpdatedBy()).isEqualTo(ACTOR);
     }
 
     @Test
     void 같은_회원을_다시_넣으면_0이고_처음_짝이_그대로다() {
-        repository.insertIfAbsent(1L, "1100000001");
+        repository.insertIfAbsent(1L, "1100000001", ACTOR);
 
-        assertThat(repository.insertIfAbsent(1L, "1100000002")).isZero();
+        assertThat(repository.insertIfAbsent(1L, "1100000002", ACTOR)).isZero();
         assertThat(repository.findById(1L).orElseThrow().getUserSeqNo()).isEqualTo("1100000001");
     }
 
     @Test
     void 다른_회원과_묶인_사용자_번호는_0이고_저장되지_않는다() {
-        repository.insertIfAbsent(1L, "1100000001");
+        repository.insertIfAbsent(1L, "1100000001", ACTOR);
 
-        assertThat(repository.insertIfAbsent(2L, "1100000001")).isZero();
+        assertThat(repository.insertIfAbsent(2L, "1100000001", ACTOR)).isZero();
         assertThat(repository.findById(2L)).isEmpty();
     }
 }
