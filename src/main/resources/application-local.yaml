@@ -16,3 +16,6 @@ spring:
 server:
   # gateway local 프로필의 TRADE_URL 주소와 같은 포트. 배포는 기본값 8080을 쓴다
   port: 8083
+br:
+  user:
+    base-url: ${USER_URL:http://localhost:8089}

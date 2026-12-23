@@ -13,6 +13,14 @@ spring:
       auto-offset-reset: earliest
   jpa:
     open-in-view: false
+  cloud:
+    openfeign:
+      client:
+        config:
+          # 모든 내부 호출의 기본값(공통 규칙 8장). 재시도는 하지 않는다
+          default:
+            connect-timeout: 1000
+            read-timeout: 2000
 
 # 오픈뱅킹 계좌 등록(API-TR-11, TESTBED의 TR-12는 P6~P7)과 모의 오픈뱅킹 호출. 비밀값·주소는 환경 변수로만 주입한다.
 # 주소 · 키가 비어 있어도 서버는 켜지고 경고만 남는다. 키 값은 모의 오픈뱅킹의 MOCK_OPENBANKING_API_KEY와 같아야 한다
@@ -22,3 +30,6 @@ br:
     base-url: ${OPENBANKING_BASE_URL:}
     api-key: ${OPENBANKING_API_KEY:}
     org-code: ${OPENBANKING_ORG_CODE:M202612345}
+  # user 내부 API 주소. 이름과 기본값은 gateway와 같다
+  user:
+    base-url: ${USER_URL:http://user-service:8080}
