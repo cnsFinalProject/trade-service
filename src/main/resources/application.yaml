@@ -14,7 +14,11 @@ spring:
   jpa:
     open-in-view: false
 
-# 오픈뱅킹 계좌 등록(API-TR-11, TESTBED의 TR-12는 P6~P7). 비밀값·주소는 환경 변수로만 주입한다.
+# 오픈뱅킹 계좌 등록(API-TR-11, TESTBED의 TR-12는 P6~P7)과 모의 오픈뱅킹 호출. 비밀값·주소는 환경 변수로만 주입한다.
+# 주소 · 키가 비어 있어도 서버는 켜지고 경고만 남는다. 키 값은 모의 오픈뱅킹의 MOCK_OPENBANKING_API_KEY와 같아야 한다
 br:
   openbanking:
     mode: ${OPEN_BANKING_MODE:MOCK}
+    base-url: ${OPENBANKING_BASE_URL:}
+    api-key: ${OPENBANKING_API_KEY:}
+    org-code: ${OPENBANKING_ORG_CODE:M202612345}

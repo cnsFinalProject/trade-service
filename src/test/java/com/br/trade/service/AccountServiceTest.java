@@ -15,7 +15,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 class AccountServiceTest {
 
     private final AccountService service = new AccountService(
-            new OpenBankingProperties(OpenBankingMode.MOCK)
+            new OpenBankingProperties(OpenBankingMode.MOCK, null, null, null)
     );
     private final AuthUser user = new AuthUser(1L, UserRole.USER, null, null);
 
