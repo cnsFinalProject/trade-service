@@ -3,6 +3,8 @@ package com.br.trade.client;
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.trade.config.OpenBankingProperties;
+import com.br.trade.dto.openbanking.AccountLinkRequest;
+import com.br.trade.dto.openbanking.AccountLinkResponse;
 import com.br.trade.dto.openbanking.UserInfoResponse;
 import com.br.trade.dto.openbanking.UserLookupRequest;
 import com.br.trade.dto.openbanking.UserLookupResponse;
@@ -25,6 +27,8 @@ public class OpenBankingClient {
 
     static final String API_KEY_HEADER = "X-API-Key";
     private static final String RSP_OK = "A0000";
+    private static final String RSP_BANK_ERROR = "A0002";
+    private static final String BANK_RSP_NO_ACCOUNT = "404";
     private static final int USER_SEQ_NO_LENGTH = 10; // 금결원 AN(10), opbk_user_no VARCHAR(10)
 
     private final RestClient restClient;
@@ -65,6 +69,29 @@ public class OpenBankingClient {
             throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
         }
         return response.resList() == null ? List.of() : response.resList();
+    }
+
+    /**
+     * INT-OB-04 모의 계좌 연결(모의 전용). 등록됐으면(이미 등록된 계좌 포함) true, 그 은행에 등록할 계좌가 없으면 false.
+     * 그 밖의 은행 오류(점검)는 503, 나머지 거절은 500.
+     * TODO(결정필요): 모의 오픈뱅킹의 A0002 · 404 · A0999가 아직 가안이라, 바뀌면 여기도 맞춘다
+     */
+    public boolean linkAccount(String userSeqNo, String bankCode) {
+        AccountLinkResponse response = call("INT-OB-04", restClient.post()
+                .uri("/mock/accounts")
+                .body(new AccountLinkRequest(userSeqNo, bankCode)), AccountLinkResponse.class);
+        if (RSP_OK.equals(response.rspCode())) {
+            return true;
+        }
+        if (!RSP_BANK_ERROR.equals(response.rspCode())) {
+            log.error("오픈뱅킹 거절 INT-OB-04 bank={} rsp_code={}", bankCode, response.rspCode());
+            throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
+        }
+        if (!BANK_RSP_NO_ACCOUNT.equals(response.bankRspCode())) {
+            log.warn("은행 점검 등으로 연결 못 함 INT-OB-04 bank={} bank_rsp_code={}", bankCode, response.bankRspCode());
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+        }
+        return false;
     }
 
     /**
