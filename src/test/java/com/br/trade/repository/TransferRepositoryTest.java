@@ -1,0 +1,203 @@
+package com.br.trade.repository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.br.trade.entity.Transfer;
+import com.br.trade.entity.TransferKind;
+import com.br.trade.entity.TransferStatus;
+import com.br.trade.entity.TransferStep;
+import com.br.trade.entity.TransferStepStatus;
+import com.br.trade.entity.TransferStepType;
+import jakarta.persistence.EntityManager;
+import java.time.Instant;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.mariadb.MariaDBContainer;
+import org.testcontainers.utility.DockerImageName;
+
+// validate: 엔티티의 칸 이름 · 타입이 Flyway 표와 다르면 켜지지 않는다
+@DataJpaTest(properties = "spring.jpa.hibernate.ddl-auto=validate")
+@AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@Testcontainers
+class TransferRepositoryTest {
+
+    private static final String ACTOR = "MBR:77";
+    private static final Instant REQUESTED_AT = Instant.parse("2026-12-28T15:30:00.123Z");
+    private static final Instant COMPLETED_AT = Instant.parse("2026-12-28T15:30:01.456Z");
+    private static final String SENDER_FINTECH = "120202699999999999999901";
+    private static final String RECEIVER_FINTECH = "120202699999999999999902";
+    private static final String SCHEDULE = "[{\"label\":\"1회차\", \"amount\":1000}]";
+
+    @Container
+    @ServiceConnection
+    static MariaDBContainer mariaDb = new MariaDBContainer(DockerImageName.parse("mariadb:11.4"));
+
+    @Autowired
+    TransferRepository transferRepository;
+    @Autowired
+    TransferStepRepository stepRepository;
+    @Autowired
+    EntityManager entityManager;
+
+    @Test
+    void 저장한_송금이_그대로_읽힌다() {
+        long id = saveTransfer().getId();
+        entityManager.clear();
+
+        Transfer saved = transferRepository.findById(id).orElseThrow();
+        assertThat(saved.getRequestNo()).isEqualTo("T-20261229-0001");
+        assertThat(saved.getIdemKey()).isEqualTo("00000000-0000-0000-0000-000000000001");
+        assertThat(saved.getContractId()).isEqualTo(10L);
+        assertThat(saved.getContractNo()).isEqualTo("L-20261229-0001");
+        assertThat(saved.getKind()).isEqualTo(TransferKind.DISBURSE);
+        assertThat(saved.getSenderId()).isEqualTo(1L);
+        assertThat(saved.getReceiverId()).isEqualTo(2L);
+        assertThat(saved.getSenderName()).isEqualTo("가짜보냄");
+        assertThat(saved.getReceiverName()).isEqualTo("가짜받음");
+        assertThat(saved.getSenderFintechUseNum()).isEqualTo(SENDER_FINTECH);
+        assertThat(saved.getReceiverFintechUseNum()).isEqualTo(RECEIVER_FINTECH);
+        assertThat(saved.getAmount()).isEqualTo(1000L);
+        assertThat(saved.getSchedule()).isEqualTo(SCHEDULE);
+        assertThat(saved.getStatus()).isEqualTo(TransferStatus.REQUESTED);
+        assertThat(saved.getRequestedAt()).isEqualTo(REQUESTED_AT);
+        assertThat(saved.getCreatedBy()).isNotBlank().isEqualTo(saved.getUpdatedBy());
+        // DB에는 UTC로 들어간다
+        assertThat(entityManager.createNativeQuery("select cast(dmnd_dt as char) from tb_rmt_t where sn = :id")
+                .setParameter("id", id).getSingleResult()).isEqualTo("2026-12-28 15:30:00.123");
+    }
+
+    @Test
+    void 저장한_단계가_그대로_읽힌다() {
+        Transfer transfer = saveTransfer();
+        long id = saveStep(transfer, TransferStepType.WITHDRAW, 1).getId();
+        entityManager.clear();
+
+        TransferStep saved = stepRepository.findById(id).orElseThrow();
+        assertThat(saved.getTransferId()).isEqualTo(transfer.getId());
+        assertThat(saved.getType()).isEqualTo(TransferStepType.WITHDRAW);
+        assertThat(saved.getSeq()).isEqualTo(1);
+        assertThat(saved.getBankTranId()).isEqualTo("M202612345U000000001");
+        assertThat(saved.getFintechUseNum()).isEqualTo(SENDER_FINTECH);
+        assertThat(saved.getAmount()).isEqualTo(1000L);
+        assertThat(saved.getStatus()).isEqualTo(TransferStepStatus.REQUESTED);
+        assertThat(saved.getRequestedAt()).isEqualTo(REQUESTED_AT);
+        assertThat(saved.getCompletedAt()).isNull();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TransferStepStatus.class, names = {"REQUESTED", "UNKNOWN"})
+    void 확정되지_않은_단계는_finish가_1줄을_바꾸고_수정자가_남는다(TransferStepStatus before) {
+        long id = stepIn(before);
+
+        assertThat(stepRepository.finish(id, TransferStepStatus.SUCCEEDED, COMPLETED_AT, ACTOR)).isEqualTo(1);
+
+        TransferStep step = stepRepository.findById(id).orElseThrow();
+        assertThat(step.getStatus()).isEqualTo(TransferStepStatus.SUCCEEDED);
+        assertThat(step.getCompletedAt()).isEqualTo(COMPLETED_AT);
+        assertThat(step.getUpdatedBy()).isEqualTo(ACTOR);
+        assertThat(step.getCreatedBy()).isNotEqualTo(ACTOR);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TransferStepStatus.class, names = {"SUCCEEDED", "REJECTED"})
+    void 확정된_단계는_finish가_0줄이고_그대로다(TransferStepStatus before) {
+        long id = stepIn(before);
+        TransferStepStatus other = before == TransferStepStatus.SUCCEEDED
+                ? TransferStepStatus.REJECTED : TransferStepStatus.SUCCEEDED;
+
+        assertThat(stepRepository.finish(id, other,
+                other == TransferStepStatus.SUCCEEDED ? COMPLETED_AT.plusSeconds(60) : null, ACTOR)).isZero();
+
+        TransferStep step = stepRepository.findById(id).orElseThrow();
+        assertThat(step.getStatus()).isEqualTo(before);
+        assertThat(step.getCompletedAt()).isEqualTo(before == TransferStepStatus.SUCCEEDED ? COMPLETED_AT : null);
+        assertThat(step.getUpdatedBy()).isNotEqualTo(ACTOR);
+    }
+
+    @Test
+    void 성공인데_완료_시각이_없으면_DB가_막는다() {
+        long id = stepIn(TransferStepStatus.REQUESTED);
+
+        assertThatThrownBy(() -> stepRepository.finish(id, TransferStepStatus.SUCCEEDED, null, ACTOR))
+                .hasStackTraceContaining("ck_rmt_stp_cmptn");
+    }
+
+    @Test
+    void 송금_상태가_from에_있으면_1줄을_바꾼다() {
+        long id = saveTransfer().getId();
+
+        assertThat(transferRepository.changeStatus(id, List.of(TransferStatus.UNKNOWN, TransferStatus.REQUESTED),
+                TransferStatus.SUCCEEDED, ACTOR)).isEqualTo(1);
+
+        assertThat(transferRepository.findStatus(id)).contains(TransferStatus.SUCCEEDED);
+        assertThat(transferRepository.findById(id).orElseThrow().getUpdatedBy()).isEqualTo(ACTOR);
+    }
+
+    @Test
+    void 송금_상태가_from에_없으면_0줄이고_그대로다() {
+        long id = saveTransfer().getId();
+
+        assertThat(transferRepository.changeStatus(id, List.of(TransferStatus.UNKNOWN), TransferStatus.FAILED, ACTOR))
+                .isZero();
+
+        assertThat(transferRepository.findStatus(id)).contains(TransferStatus.REQUESTED);
+        assertThat(transferRepository.findById(id).orElseThrow().getUpdatedBy()).isNotEqualTo(ACTOR);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TransferStepStatus.class, names = "REJECTED", mode = EnumSource.Mode.EXCLUDE)
+    void 살아_있는_입금이_있으면_반환_줄이_들어가지_않는다(TransferStepStatus deposit) {
+        Transfer transfer = saveTransfer();
+        moveTo(saveStep(transfer, TransferStepType.DEPOSIT, 1).getId(), deposit);
+
+        assertThatThrownBy(() -> saveStep(transfer, TransferStepType.RETURN, 2))
+                .hasStackTraceContaining("uk_rmt_stp_actvtn_dpst_gvbk_key");
+    }
+
+    @Test
+    void 입금이_거절로_끝났으면_반환_줄이_들어간다() {
+        Transfer transfer = saveTransfer();
+        moveTo(saveStep(transfer, TransferStepType.DEPOSIT, 1).getId(), TransferStepStatus.REJECTED);
+
+        assertThat(saveStep(transfer, TransferStepType.RETURN, 2).getId()).isNotNull();
+    }
+
+    private Transfer saveTransfer() {
+        return transferRepository.saveAndFlush(Transfer.builder()
+                .requestNo("T-20261229-0001").idemKey("00000000-0000-0000-0000-000000000001")
+                .contractId(10L).contractNo("L-20261229-0001").kind(TransferKind.DISBURSE)
+                .senderId(1L).receiverId(2L).senderName("가짜보냄").receiverName("가짜받음")
+                .senderFintechUseNum(SENDER_FINTECH).receiverFintechUseNum(RECEIVER_FINTECH)
+                .amount(1000L).schedule(SCHEDULE).requestedAt(REQUESTED_AT).build());
+    }
+
+    private TransferStep saveStep(Transfer transfer, TransferStepType type, int serial) {
+        return stepRepository.saveAndFlush(TransferStep.builder()
+                .transferId(transfer.getId()).type(type).seq(1)
+                .bankTranId("M202612345U%09d".formatted(serial))
+                .fintechUseNum(type == TransferStepType.DEPOSIT ? RECEIVER_FINTECH : SENDER_FINTECH)
+                .amount(transfer.getAmount()).requestedAt(REQUESTED_AT).build());
+    }
+
+    private long stepIn(TransferStepStatus status) {
+        long id = saveStep(saveTransfer(), TransferStepType.WITHDRAW, 1).getId();
+        moveTo(id, status);
+        return id;
+    }
+
+    private void moveTo(long stepId, TransferStepStatus status) {
+        if (status != TransferStepStatus.REQUESTED) {
+            assertThat(stepRepository.finish(stepId, status,
+                    status == TransferStepStatus.SUCCEEDED ? COMPLETED_AT : null, "SVC:trade-service")).isEqualTo(1);
+        }
+    }
+}

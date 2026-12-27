@@ -1,0 +1,31 @@
+package com.br.trade.repository;
+
+import com.br.trade.entity.Transfer;
+import com.br.trade.entity.TransferStatus;
+import java.util.Collection;
+import java.util.Optional;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+
+public interface TransferRepository extends JpaRepository<Transfer, Long> {
+
+    Optional<Transfer> findBySenderIdAndIdemKey(Long senderId, String idemKey);
+
+    /** 계약의 실패하지 않은 대여 송금. 유일 제약(actvtn_dtbn_key)이 있어 많아야 1건이다. */
+    @Query("""
+            select t from Transfer t
+             where t.contractId = :contractId
+               and t.kind = com.br.trade.entity.TransferKind.DISBURSE
+               and t.status <> com.br.trade.entity.TransferStatus.FAILED
+            """)
+    Optional<Transfer> findActiveDisbursement(long contractId);
+
+    @Query("select t.status from Transfer t where t.id = :id")
+    Optional<TransferStatus> findStatus(long id);
+
+    /** P4: 지금 상태가 from에 있을 때만 바꾸고 바뀐 줄 수를 돌려준다. actor는 Auditor.current(), 수정 시각은 DB가 채운다. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update Transfer t set t.status = :to, t.updatedBy = :actor where t.id = :id and t.status in :from")
+    int changeStatus(long id, Collection<TransferStatus> from, TransferStatus to, String actor);
+}
