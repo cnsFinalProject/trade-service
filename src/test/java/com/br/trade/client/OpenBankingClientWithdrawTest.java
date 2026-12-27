@@ -6,6 +6,7 @@ import com.br.trade.config.OpenBankingConfig;
 import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
 import com.br.trade.dto.openbanking.TransferOutcome;
+import com.br.trade.entity.TransferStepType;
 import com.br.trade.service.ResultClassifier;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
@@ -148,7 +149,7 @@ class OpenBankingClientWithdrawTest {
         TransferAnswer answer = withdraw(RECEIVER_NAME);
 
         assertThat(answer).isEqualTo(new TransferAnswer(TransferDelivery.RECEIVED, "A0002", "422", null));
-        assertThat(classifier.classify(answer).outcome()).isEqualTo(TransferOutcome.REJECTED);
+        assertThat(classifier.classify(TransferStepType.WITHDRAW, answer).outcome()).isEqualTo(TransferOutcome.REJECTED);
     }
 
     @Test
@@ -169,7 +170,7 @@ class OpenBankingClientWithdrawTest {
             release.countDown();
 
             assertThat(answer).isEqualTo(TransferAnswer.without(TransferDelivery.NOT_SENT));
-            assertThat(classifier.classify(answer).outcome()).isEqualTo(TransferOutcome.NOT_RECEIVED);
+            assertThat(classifier.classify(TransferStepType.WITHDRAW, answer).outcome()).isEqualTo(TransferOutcome.NOT_RECEIVED);
             assertThat(received).hasSize(20);
             for (var each : busy) {
                 assertThat(each.get().delivery()).isEqualTo(TransferDelivery.RECEIVED);
@@ -275,7 +276,7 @@ class OpenBankingClientWithdrawTest {
 
     private void assertUnknown(TransferAnswer answer, TransferDelivery expected) {
         assertThat(answer).isEqualTo(TransferAnswer.without(expected));
-        assertThat(classifier.classify(answer).outcome()).isEqualTo(TransferOutcome.UNKNOWN);
+        assertThat(classifier.classify(TransferStepType.WITHDRAW, answer).outcome()).isEqualTo(TransferOutcome.UNKNOWN);
     }
 
     private void answer(int status, String body) {

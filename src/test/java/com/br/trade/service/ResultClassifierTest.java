@@ -6,10 +6,12 @@ import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
 import com.br.trade.dto.openbanking.TransferOutcome;
 import com.br.trade.dto.openbanking.TransferResult;
+import com.br.trade.entity.TransferStepType;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -69,10 +71,46 @@ class ResultClassifierTest {
     @ParameterizedTest
     @CsvSource({"NOT_SENT, NOT_RECEIVED", "NO_RESPONSE, UNKNOWN", "CLIENT_ERROR, UNKNOWN"})
     void 요청이_안_나간_것만_안_들어옴이고_답을_못_받은_것은_모름이다(TransferDelivery delivery, TransferOutcome expected) {
-        assertThat(classifier.classify(TransferAnswer.without(delivery))).isEqualTo(new TransferResult(expected, null));
+        assertThat(classifier.classify(TransferStepType.WITHDRAW, TransferAnswer.without(delivery))).isEqualTo(new TransferResult(expected, null));
+    }
+
+    @ParameterizedTest(name = "{0} + {1} → 출금 {2}, 입금 · 반환 {3}")
+    @CsvSource(nullValues = "null", value = {
+            "A0002, 429, REJECTED, UNKNOWN",
+            "A0304, '', UNKNOWN, REJECTED",
+            "A0304, null, UNKNOWN, REJECTED",
+            "A0304, 000, UNKNOWN, UNKNOWN",
+            "A0304, 404, UNKNOWN, UNKNOWN",
+            // 아래는 종류와 상관없이 같다
+            "A0002, 404, REJECTED, REJECTED",
+            "A0002, 410, REJECTED, REJECTED",
+            "A0002, 422, REJECTED, REJECTED",
+            "A0002, 423, REJECTED, REJECTED",
+            "A0002, 113, MAINTENANCE, MAINTENANCE",
+            "A0002, 143, MAINTENANCE, MAINTENANCE",
+            "A0001, 400, UNKNOWN, UNKNOWN",
+            "A0326, '', UNKNOWN, UNKNOWN",
+            "A0007, '', UNKNOWN, UNKNOWN",
+            "A0007, null, UNKNOWN, UNKNOWN"})
+    void 하루_한도는_출금만_등록_계좌_없음은_입금과_반환만_거절이다(
+            String rspCode, String bankRspCode, TransferOutcome withdraw, TransferOutcome depositOrReturn) {
+        TransferAnswer answer = new TransferAnswer(TransferDelivery.RECEIVED, rspCode, bankRspCode, API_TRAN_DTM);
+
+        assertThat(classifier.classify(TransferStepType.WITHDRAW, answer)).isEqualTo(new TransferResult(withdraw, null));
+        assertThat(classifier.classify(TransferStepType.DEPOSIT, answer)).isEqualTo(new TransferResult(depositOrReturn, null));
+        assertThat(classifier.classify(TransferStepType.RETURN, answer)).isEqualTo(new TransferResult(depositOrReturn, null));
+    }
+
+    @ParameterizedTest
+    @EnumSource(names = {"DEPOSIT", "RETURN"})
+    void 입금과_반환도_성공이면_완료_시각이_있고_안_나간_것은_안_들어옴이다(TransferStepType stepType) {
+        assertThat(classifier.classify(stepType, new TransferAnswer(TransferDelivery.RECEIVED, "A0000", "000", API_TRAN_DTM)))
+                .isEqualTo(new TransferResult(TransferOutcome.SUCCEEDED, Instant.parse("2025-12-31T23:30:00.123Z")));
+        assertThat(classifier.classify(stepType, TransferAnswer.without(TransferDelivery.NOT_SENT)).outcome())
+                .isEqualTo(TransferOutcome.NOT_RECEIVED);
     }
 
     private TransferResult classify(String rspCode, String bankRspCode, String apiTranDtm) {
-        return classifier.classify(new TransferAnswer(TransferDelivery.RECEIVED, rspCode, bankRspCode, apiTranDtm));
+        return classifier.classify(TransferStepType.WITHDRAW, new TransferAnswer(TransferDelivery.RECEIVED, rspCode, bankRspCode, apiTranDtm));
     }
 }
