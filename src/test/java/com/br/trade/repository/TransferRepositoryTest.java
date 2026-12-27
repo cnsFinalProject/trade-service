@@ -154,6 +154,40 @@ class TransferRepositoryTest {
     }
 
     @ParameterizedTest
+    @EnumSource(value = TransferStatus.class, names = {"SUCCEEDED", "FAILED"})
+    void 확정된_송금은_from에_넣어도_0줄이고_그대로다(TransferStatus settled) {
+        long id = saveTransfer().getId();
+        assertThat(transferRepository.changeStatus(id, List.of(TransferStatus.REQUESTED), settled, "SVC:trade-service"))
+                .isEqualTo(1);
+
+        assertThat(transferRepository.changeStatus(id, List.of(TransferStatus.values()), TransferStatus.UNKNOWN, ACTOR))
+                .isZero();
+
+        assertThat(transferRepository.findStatus(id)).contains(settled);
+        assertThat(transferRepository.findById(id).orElseThrow().getUpdatedBy()).isNotEqualTo(ACTOR);
+    }
+
+    @Test
+    void 결과를_모르는_단계는_REQUESTED로_되돌리지_않는다() {
+        long id = stepIn(TransferStepStatus.UNKNOWN);
+
+        assertThat(stepRepository.finish(id, TransferStepStatus.REQUESTED, null, ACTOR)).isZero();
+
+        TransferStep step = stepRepository.findById(id).orElseThrow();
+        assertThat(step.getStatus()).isEqualTo(TransferStepStatus.UNKNOWN);
+        assertThat(step.getUpdatedBy()).isNotEqualTo(ACTOR);
+    }
+
+    @Test
+    void 보낸_단계의_결과를_모르면_UNKNOWN으로_1줄을_바꾼다() {
+        long id = stepIn(TransferStepStatus.REQUESTED);
+
+        assertThat(stepRepository.finish(id, TransferStepStatus.UNKNOWN, null, ACTOR)).isEqualTo(1);
+
+        assertThat(stepRepository.findById(id).orElseThrow().getStatus()).isEqualTo(TransferStepStatus.UNKNOWN);
+    }
+
+    @ParameterizedTest
     @EnumSource(value = TransferStepStatus.class, names = "REJECTED", mode = EnumSource.Mode.EXCLUDE)
     void 살아_있는_입금이_있으면_반환_줄이_들어가지_않는다(TransferStepStatus deposit) {
         Transfer transfer = saveTransfer();

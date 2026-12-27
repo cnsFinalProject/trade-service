@@ -83,10 +83,18 @@ public class TransferService {
         return Optional.of(withdraw);
     }
 
+    /** 멱등 키로 찾은 송금이라 보내는 사람은 이미 같다. 나머지 접수 값을 모두 비교한다. */
     private static boolean isSameContent(Transfer saved, TransferDisburseRequest request) {
         return saved.getKind() == TransferKind.DISBURSE
                 && saved.getRequestNo().equals(request.requestNo())
                 && saved.getContractId() == request.contractId()
-                && saved.getAmount() == request.amount();
+                && saved.getContractNo().equals(request.contractNo())
+                && saved.getAmount() == request.amount()
+                && saved.getSenderFintechUseNum().equals(request.sender().fintechUseNum())
+                && saved.getSenderName().equals(request.sender().name())
+                && saved.getReceiverId() == request.receiver().userId()
+                && saved.getReceiverFintechUseNum().equals(request.receiver().fintechUseNum())
+                && saved.getReceiverName().equals(request.receiver().name())
+                && saved.getSchedule().equals(request.schedule());
     }
 }

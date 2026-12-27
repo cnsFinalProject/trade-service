@@ -24,8 +24,18 @@ public interface TransferRepository extends JpaRepository<Transfer, Long> {
     @Query("select t.status from Transfer t where t.id = :id")
     Optional<TransferStatus> findStatus(long id);
 
-    /** P4: 지금 상태가 from에 있을 때만 바꾸고 바뀐 줄 수를 돌려준다. actor는 Auditor.current(), 수정 시각은 DB가 채운다. */
+    /**
+     * P4: 지금 상태가 from에 있을 때만 바꾸고 바뀐 줄 수를 돌려준다. 확정된 송금(SUCCEEDED · FAILED)은 from에 있어도 0줄이고 그대로다.
+     * actor는 Auditor.current(), 수정 시각은 DB가 채운다.
+     */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
-    @Query("update Transfer t set t.status = :to, t.updatedBy = :actor where t.id = :id and t.status in :from")
+    @Query("""
+            update Transfer t
+               set t.status = :to, t.updatedBy = :actor
+             where t.id = :id
+               and t.status in :from
+               and t.status not in (com.br.trade.entity.TransferStatus.SUCCEEDED,
+                                    com.br.trade.entity.TransferStatus.FAILED)
+            """)
     int changeStatus(long id, Collection<TransferStatus> from, TransferStatus to, String actor);
 }

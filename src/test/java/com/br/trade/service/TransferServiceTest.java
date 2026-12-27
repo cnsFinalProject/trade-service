@@ -28,7 +28,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -66,6 +68,8 @@ class TransferServiceTest {
     private static final String RECEIVER_NAME = "가짜받음";
     private static final String SENDER_FINTECH = "120202699999999999999901";
     private static final String RECEIVER_FINTECH = "120202699999999999999902";
+    private static final String OTHER_NAME = "가짜다름";
+    private static final String OTHER_FINTECH = "120202699999999999999903";
     private static final String SCHEDULE = "[{\"label\":\"1회차\", \"amount\":1000}]";
 
     @Container
@@ -154,6 +158,46 @@ class TransferServiceTest {
 
         assertOneEach();
         assertThat(output.getAll().split("내용이 다른 대여 송금이 옴", -1)).hasSize(3);
+    }
+
+    static List<Arguments> 한_칸만_다른_접수_값() {
+        Party sender = new Party(1, SENDER_FINTECH, SENDER_NAME);
+        Party receiver = new Party(2, RECEIVER_FINTECH, RECEIVER_NAME);
+        return List.of(
+                Arguments.of("contractNo", sameKey("L-다름", sender, receiver, SCHEDULE)),
+                Arguments.of("받는 사람 userId",
+                        sameKey("L-10", sender, new Party(9, RECEIVER_FINTECH, RECEIVER_NAME), SCHEDULE)),
+                Arguments.of("보내는 사람 fintechUseNum",
+                        sameKey("L-10", new Party(1, OTHER_FINTECH, SENDER_NAME), receiver, SCHEDULE)),
+                Arguments.of("받는 사람 fintechUseNum",
+                        sameKey("L-10", sender, new Party(2, OTHER_FINTECH, RECEIVER_NAME), SCHEDULE)),
+                Arguments.of("보내는 사람 name",
+                        sameKey("L-10", new Party(1, SENDER_FINTECH, OTHER_NAME), receiver, SCHEDULE)),
+                Arguments.of("받는 사람 name",
+                        sameKey("L-10", sender, new Party(2, RECEIVER_FINTECH, OTHER_NAME), SCHEDULE)),
+                Arguments.of("schedule", sameKey("L-10", sender, receiver, "[{\"label\":\"1회차\", \"amount\":999}]")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("한_칸만_다른_접수_값")
+    void 같은_키인데_한_칸만_달라도_빈_값이고_ERROR가_남고_첫_송금이_그대로다(
+            String field, TransferDisburseRequest changed, CapturedOutput output) {
+        accept(request("T-1", KEY_1, 10, 1000));
+
+        assertThat(transferService.acceptDisbursement(changed)).isEmpty();
+
+        assertOneEach();
+        Transfer first = onlyTransfer();
+        assertThat(first.getContractNo()).isEqualTo("L-10");
+        assertThat(first.getReceiverId()).isEqualTo(2);
+        assertThat(first.getSenderName()).isEqualTo(SENDER_NAME);
+        assertThat(first.getReceiverName()).isEqualTo(RECEIVER_NAME);
+        assertThat(first.getSenderFintechUseNum()).isEqualTo(SENDER_FINTECH);
+        assertThat(first.getReceiverFintechUseNum()).isEqualTo(RECEIVER_FINTECH);
+        assertThat(first.getSchedule()).isEqualTo(SCHEDULE);
+        assertThat(output.getAll())
+                .containsPattern("ERROR .*TransferService .*transferId=" + first.getId() + " contractId=10")
+                .doesNotContain(OTHER_NAME, OTHER_FINTECH);
     }
 
     @Test
@@ -257,6 +301,10 @@ class TransferServiceTest {
         assertThat(request("T-1", KEY_1, 10, 1000).toString())
                 .contains("T-1", "userId=1", "userId=2")
                 .doesNotContain(SENDER_NAME, RECEIVER_NAME, SENDER_FINTECH, RECEIVER_FINTECH);
+    }
+
+    private static TransferDisburseRequest sameKey(String contractNo, Party sender, Party receiver, String schedule) {
+        return new TransferDisburseRequest("T-1", KEY_1, 10, contractNo, 1000, sender, receiver, schedule);
     }
 
     private static TransferDisburseRequest request(String requestNo, String idemKey, long contractId, long amount) {
