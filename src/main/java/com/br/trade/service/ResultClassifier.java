@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 /**
- * 이체 응답 코드로 결과를 판단하는 곳은 여기 하나다. 429와 A0304만 단계 종류에 따라 다르다.
+ * 이체 응답 코드로 결과를 판단하는 곳은 여기 하나다. 이체의 첫 응답은 classify, 이체결과조회의 응답은 classifyResult로 나눈다.
  * 아는 값만 확정하고 나머지는 모두 모름이다(P2). 모르는 값을 거절로 보면 이미 나간 돈을 놓친다.
  */
 @Component
@@ -30,6 +30,7 @@ public class ResultClassifier {
     private static final DateTimeFormatter API_TRAN_DTM =
             DateTimeFormatter.ofPattern("uuuuMMddHHmmssSSS").withResolverStyle(ResolverStyle.STRICT);
 
+    /** 이체(출금 · 입금 · 반환)의 첫 응답. 429와 A0304만 단계 종류에 따라 다르다. */
     public TransferResult classify(TransferStepType stepType, TransferAnswer answer) {
         if (answer.delivery() == TransferDelivery.NOT_SENT) {
             return new TransferResult(TransferOutcome.NOT_RECEIVED, null);
@@ -45,20 +46,48 @@ public class ResultClassifier {
         if (answer.bankRspCode() == null) {
             return new TransferResult(TransferOutcome.UNKNOWN, null);
         }
-        if ("A0000".equals(answer.rspCode()) && "000".equals(answer.bankRspCode())) {
-            Instant completedAt = toInstant(answer.apiTranDtm());
-            // 성공한 단계는 완료 시각이 꼭 있어야 저장된다. 시각이 없으면 결과조회로 다시 받는다
-            return new TransferResult(completedAt == null ? TransferOutcome.UNKNOWN : TransferOutcome.SUCCEEDED, completedAt);
+        if (isSuccess(answer)) {
+            return succeeded(answer);
         }
         if ("A0002".equals(answer.rspCode()) && MAINTENANCE_CODES.contains(answer.bankRspCode())) {
             return new TransferResult(TransferOutcome.MAINTENANCE, null);
         }
-        // 429(하루 한도)는 출금에만 있다
-        if (REJECTED_CODES.contains(answer.bankRspCode())
-                || (stepType == TransferStepType.WITHDRAW && "429".equals(answer.bankRspCode()))) {
-            return new TransferResult(TransferOutcome.REJECTED, null);
+        return new TransferResult(isRejected(stepType, answer) ? TransferOutcome.REJECTED : TransferOutcome.UNKNOWN, null);
+    }
+
+    /**
+     * 이체결과조회(INT-OB-03)의 응답. 첫 응답과 달리 813은 안 들어옴이다.
+     * 요청이 안 나감 · 점검 · A0304는 조회가 안 된 것일 뿐, 앞서 보낸 이체의 결과가 아니라서 모름이다(P2).
+     */
+    public TransferResult classifyResult(TransferStepType stepType, TransferAnswer answer) {
+        if (answer.delivery() != TransferDelivery.RECEIVED
+                || "A0304".equals(answer.rspCode())
+                || answer.bankRspCode() == null) {
+            return new TransferResult(TransferOutcome.UNKNOWN, null);
         }
-        return new TransferResult(TransferOutcome.UNKNOWN, null);
+        if (isSuccess(answer)) {
+            return succeeded(answer);
+        }
+        if ("813".equals(answer.bankRspCode())) {
+            return new TransferResult(TransferOutcome.NOT_RECEIVED, null);
+        }
+        return new TransferResult(isRejected(stepType, answer) ? TransferOutcome.REJECTED : TransferOutcome.UNKNOWN, null);
+    }
+
+    private static boolean isSuccess(TransferAnswer answer) {
+        return "A0000".equals(answer.rspCode()) && "000".equals(answer.bankRspCode());
+    }
+
+    /** 성공한 단계는 완료 시각이 꼭 있어야 저장된다. 시각이 없으면 모름으로 두고 결과조회로 다시 받는다. */
+    private static TransferResult succeeded(TransferAnswer answer) {
+        Instant completedAt = toInstant(answer.apiTranDtm());
+        return new TransferResult(completedAt == null ? TransferOutcome.UNKNOWN : TransferOutcome.SUCCEEDED, completedAt);
+    }
+
+    /** 429(하루 한도)는 출금에만 있다. */
+    private static boolean isRejected(TransferStepType stepType, TransferAnswer answer) {
+        return REJECTED_CODES.contains(answer.bankRspCode())
+                || (stepType == TransferStepType.WITHDRAW && "429".equals(answer.bankRspCode()));
     }
 
     /** 한국 시각 17자리를 UTC로. 없거나 못 읽으면 null. */
