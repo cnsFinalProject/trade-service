@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.br.common.client.FeignCommonConfig;
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
+import com.br.trade.dto.user.TransferAccountResponse;
 import com.br.trade.dto.user.UserSummaryResponse;
 import com.sun.net.httpserver.HttpServer;
 import feign.RetryableException;
@@ -70,6 +71,16 @@ class UserClientTest {
     }
 
     @Test
+    void 송금용_주계좌를_받고_toString에는_이름과_핀테크이용번호가_없다() {
+        TransferAccountResponse response = userClient.getTransferAccount(7L);
+
+        assertThat(response).isEqualTo(new TransferAccountResponse("FAKE-FINTECH-NUM-1", "901", "가짜이름"));
+        assertThat(response.toString()).doesNotContain("FAKE-FINTECH-NUM-1", "가짜이름");
+        assertThat(path).isEqualTo("/internal/users/7/transfer-account");
+        assertThat(token).isEqualTo("test-service-token");
+    }
+
+    @Test
     void 상대가_5xx면_UPSTREAM_UNAVAILABLE이고_다시_부르지_않는다() {
         status = 500;
 
@@ -97,7 +108,9 @@ class UserClientTest {
                 path = exchange.getRequestURI().getPath();
                 token = exchange.getRequestHeaders().getFirst("X-Service-Token");
                 sleep(delayMillis);
-                byte[] body = "{\"name\":\"가짜이름\",\"status\":\"PENDING\",\"pinSet\":false}"
+                byte[] body = (path.endsWith("/transfer-account")
+                        ? "{\"fintechUseNum\":\"FAKE-FINTECH-NUM-1\",\"bankCode\":\"901\",\"holderName\":\"가짜이름\"}"
+                        : "{\"name\":\"가짜이름\",\"status\":\"PENDING\",\"pinSet\":false}")
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(status, body.length);
