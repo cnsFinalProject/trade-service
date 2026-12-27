@@ -6,7 +6,7 @@ public enum TransferDelivery {
     RECEIVED,
     /** 연결 풀에서 빈 연결을 못 얻어 요청이 나가지 않음 */
     NOT_SENT,
-    /** 시간 초과 · 연결 거절 · 끊김 · 3xx · 5xx · 깨진 본문 · 빈 본문 */
+    /** 시간 초과 · 연결 거절 · 끊김 · 3xx · 5xx · 깨진 본문 · 빈 본문 · 입금 응답이 보낸 1건과 맞지 않음 */
     NO_RESPONSE,
     /** 4xx. 키 · 주소 설정 오류 */
     CLIENT_ERROR
