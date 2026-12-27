@@ -21,6 +21,17 @@ public interface TransferRepository extends JpaRepository<Transfer, Long> {
             """)
     Optional<Transfer> findActiveDisbursement(long contractId);
 
+    /** 계약의 결과가 정해지지 않은 갚기. 유일 제약(actvtn_rpmt_key)이 있어 많아야 1건이다. */
+    @Query("""
+            select t from Transfer t
+             where t.contractId = :contractId
+               and t.kind = com.br.trade.entity.TransferKind.REPAY
+               and t.status in (com.br.trade.entity.TransferStatus.REQUESTED,
+                                com.br.trade.entity.TransferStatus.UNKNOWN,
+                                com.br.trade.entity.TransferStatus.RETURN_HELD)
+            """)
+    Optional<Transfer> findPendingRepayment(long contractId);
+
     @Query("select t.status from Transfer t where t.id = :id")
     Optional<TransferStatus> findStatus(long id);
 
