@@ -30,6 +30,8 @@ br:
     base-url: ${OPENBANKING_BASE_URL:}
     api-key: ${OPENBANKING_API_KEY:}
     org-code: ${OPENBANKING_ORG_CODE:M202612345}
+    # 출금이체 요청의 약정계좌. 비어 있으면 가짜 번호를 쓴다(모의는 비었는지만 본다)
+    contract-account-num: ${OPENBANKING_CONTRACT_ACCOUNT_NUM:}
   # user 내부 API 주소. 이름과 기본값은 gateway와 같다
   user:
     base-url: ${USER_URL:http://user-service:8080}

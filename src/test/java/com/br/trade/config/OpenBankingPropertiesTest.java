@@ -63,6 +63,13 @@ class OpenBankingPropertiesTest {
     }
 
     @Test
+    void 약정계좌를_주지_않으면_가짜_기본값을_쓴다() {
+        contextRunner.withPropertyValues("br.openbanking.contract-account-num=")
+                .run(context -> assertThat(context.getBean(OpenBankingProperties.class).contractAccountNum())
+                        .isEqualTo("0000000000"));
+    }
+
+    @Test
     void 이용기관코드가_10자가_아니면_서버가_시작할_때_멈춘다() {
         contextRunner.withPropertyValues("br.openbanking.org-code=M2026")
                 .run(context -> assertThat(context).hasFailed()
@@ -83,15 +90,15 @@ class OpenBankingPropertiesTest {
             "\n" + FAKE_KEY, "\r\n" + FAKE_KEY, " " + FAKE_KEY,
             " \r\n" + FAKE_KEY + "\r\n "})
     void 키_앞뒤의_공백과_줄바꿈은_떼고_저장한다(String apiKey) {
-        OpenBankingProperties properties = new OpenBankingProperties(null, "http://localhost:9999", apiKey, null);
+        OpenBankingProperties properties = new OpenBankingProperties(null, "http://localhost:9999", apiKey, null, null);
 
         assertThat(properties.apiKey()).isEqualTo(FAKE_KEY);
     }
 
     @Test
     void 설정을_문자열로_찍어도_키_값은_나오지_않는다() {
-        OpenBankingProperties properties = new OpenBankingProperties(null, "http://localhost:9999", FAKE_KEY, null);
+        OpenBankingProperties properties = new OpenBankingProperties(null, "http://localhost:9999", FAKE_KEY, null, "1234567890");
 
-        assertThat(properties.toString()).doesNotContain(FAKE_KEY).contains("****");
+        assertThat(properties.toString()).doesNotContain(FAKE_KEY, "1234567890").contains("****");
     }
 }

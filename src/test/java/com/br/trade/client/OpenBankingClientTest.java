@@ -151,6 +151,6 @@ class OpenBankingClientTest {
     }
 
     private static OpenBankingProperties properties(String baseUrl, String apiKey) {
-        return new OpenBankingProperties(null, baseUrl, apiKey, null);
+        return new OpenBankingProperties(null, baseUrl, apiKey, null, null);
     }
 }

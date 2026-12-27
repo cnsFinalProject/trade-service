@@ -14,6 +14,7 @@ import org.springframework.util.StringUtils;
  * @param baseUrl 모의 오픈뱅킹 주소
  * @param apiKey  모의 오픈뱅킹에 보내는 X-API-Key 값. 로그에 남기지 않는다
  * @param orgCode 이용기관코드 영문 대문자 · 숫자 10자. bank_tran_id 앞 10자리
+ * @param contractAccountNum 약정계좌 번호(cntr_account_num). 로그에 남기지 않는다
  */
 @Slf4j
 @ConfigurationProperties(prefix = "br.openbanking")
@@ -21,9 +22,12 @@ public record OpenBankingProperties(
         OpenBankingMode mode,
         String baseUrl,
         String apiKey,
-        String orgCode
+        String orgCode,
+        String contractAccountNum
 ) {
     static final String DEFAULT_ORG_CODE = "M202612345";
+    /** 모의에서 쓰는 가짜 번호. */
+    static final String DEFAULT_CONTRACT_ACCOUNT_NUM = "0000000000";
     /** bank_tran_id 앞 10자리에 그대로 들어가고, 은행이 영문 대문자 · 숫자만 받는다. */
     private static final Pattern ORG_CODE_PATTERN = Pattern.compile("^[A-Z0-9]{10}$");
 
@@ -41,6 +45,9 @@ public record OpenBankingProperties(
         if (!ORG_CODE_PATTERN.matcher(orgCode).matches()) {
             throw new IllegalStateException("br.openbanking.org-code는 영문 대문자 · 숫자 10자여야 합니다.");
         }
+        if (!StringUtils.hasText(contractAccountNum)) {
+            contractAccountNum = DEFAULT_CONTRACT_ACCOUNT_NUM;
+        }
         if (!StringUtils.hasText(baseUrl)) {
             log.warn("br.openbanking.base-url(OPENBANKING_BASE_URL)이 비어 있습니다. 오픈뱅킹 호출은 실패합니다.");
         }
@@ -53,7 +60,7 @@ public record OpenBankingProperties(
         }
     }
 
-    /** record 기본 toString은 키 값을 그대로 찍으므로 키는 가린다. */
+    /** record 기본 toString은 값을 그대로 찍으므로 키는 가리고 약정계좌는 뺀다. */
     @Override
     public String toString() {
         return "OpenBankingProperties[mode=" + mode + ", baseUrl=" + baseUrl

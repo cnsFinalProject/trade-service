@@ -38,7 +38,7 @@ class BankTranIdGeneratorTest {
     void setUp() {
         // Flyway V5가 만든 시퀀스를 처음으로 되돌린다
         jdbcClient.sql("ALTER SEQUENCE sq_bank_dlng_id RESTART WITH 1").update();
-        generator = new BankTranIdGenerator(jdbcClient, new OpenBankingProperties(null, null, null, null));
+        generator = new BankTranIdGenerator(jdbcClient, new OpenBankingProperties(null, null, null, null, null));
     }
 
     @Test
