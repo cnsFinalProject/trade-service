@@ -14,9 +14,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -47,6 +45,7 @@ class OpenBankingClientWithdrawTest {
     private static final String BANK_TRAN_ID = "M202612345U000000001";
     private static final String FINTECH_USE_NUM = "FAKEFINTECHUSENUM0000001";
     private static final String CONTRACT_ACCOUNT_NUM = "9990001112";
+    private static final Instant REQUESTED_AT = Instant.parse("2026-01-01T03:00:00Z");
     private static final long SENDER_ID = 7700001L;
     private static final String SENDER_NAME = "가짜보냄";
     private static final String RECEIVER_NAME = "가짜받음";
@@ -108,17 +107,24 @@ class OpenBankingClientWithdrawTest {
         assertThat(request.path()).isEqualTo("/v2.0/transfer/withdraw/fin_num");
         assertThat(request.apiKey()).isEqualTo(API_KEY);
         JsonNode body = JsonMapper.shared().readTree(request.body());
-        String tranDtime = body.get("tran_dtime").stringValue();
         assertThat(body).isEqualTo(JsonMapper.shared().readTree("""
                 {"bank_tran_id":"%s","cntr_account_type":"N","cntr_account_num":"%s","dps_print_content":"T42",
-                 "fintech_use_num":"%s","wd_print_content":"바로바로 %s","tran_amt":"300000","tran_dtime":"%s",
+                 "fintech_use_num":"%s","wd_print_content":"바로바로 %s","tran_amt":"300000","tran_dtime":"20260101120000",
                  "req_client_name":"%s","req_client_num":"%d","transfer_purpose":"TR"}
-                """.formatted(BANK_TRAN_ID, CONTRACT_ACCOUNT_NUM, FINTECH_USE_NUM, RECEIVER_NAME, tranDtime,
+                """.formatted(BANK_TRAN_ID, CONTRACT_ACCOUNT_NUM, FINTECH_USE_NUM, RECEIVER_NAME,
                 SENDER_NAME, SENDER_ID)));
-        assertThat(LocalDateTime.parse(tranDtime, DateTimeFormatter.ofPattern("yyyyMMddHHmmss")))
-                .isBetween(LocalDateTime.now(ZoneId.of("Asia/Seoul")).minusMinutes(1),
-                        LocalDateTime.now(ZoneId.of("Asia/Seoul")));
         assertThat(output).contains("bank_tran_id=" + BANK_TRAN_ID + " RECEIVED rsp_code=A0000 bank_rsp_code=000");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "2026-01-01T14:59:59.999Z, 20260101235959",
+            "2026-01-01T15:00:00.000Z, 20260102000000"}) // UTC로는 아직 1월 1일
+    void 요청_시각은_넘겨받은_값을_한국_날짜와_시각으로_바꿔_보낸다(Instant requestedAt, String expected) {
+        client.withdraw(BANK_TRAN_ID, requestedAt, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME, RECEIVER_NAME);
+
+        assertThat(JsonMapper.shared().readTree(received.getFirst().body()).get("tran_dtime").stringValue())
+                .isEqualTo(expected);
     }
 
     @ParameterizedTest
@@ -256,7 +262,7 @@ class OpenBankingClientWithdrawTest {
     }
 
     private TransferAnswer withdraw(String receiverName) {
-        return client.withdraw(BANK_TRAN_ID, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME, receiverName);
+        return client.withdraw(BANK_TRAN_ID, REQUESTED_AT, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME, receiverName);
     }
 
     private void assertUnknownWithinTotalTimeout() {

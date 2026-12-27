@@ -13,7 +13,7 @@ import com.br.trade.dto.openbanking.TransferWithdrawResponse;
 import com.br.trade.dto.openbanking.UserInfoResponse;
 import com.br.trade.dto.openbanking.UserLookupRequest;
 import com.br.trade.dto.openbanking.UserLookupResponse;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -127,10 +127,12 @@ public class OpenBankingClient {
 
     /**
      * INT-OB-01 출금이체. 부르기 전에 이 거래번호의 단계를 저장하고 커밋해야 한다(P1).
+     * requestedAt은 그 단계에 저장 · 커밋한 요청 시각(tb_rmt_stp_d.dmnd_dt)을 그대로 넘긴다.
+     * 결과조회가 그 날짜로 원거래를 찾으므로, 다시 구하면 0시를 걸칠 때 날짜가 어긋난다.
      * 예외를 던지지 않고 요청이 어디까지 갔는지로 답한다. 결과를 몰라도 다시 보내지 않는다(P2).
      */
-    public TransferAnswer withdraw(String bankTranId, long transferId, String fintechUseNum, long amount,
-                                   long senderId, String senderName, String receiverName) {
+    public TransferAnswer withdraw(String bankTranId, Instant requestedAt, long transferId, String fintechUseNum,
+                                   long amount, long senderId, String senderName, String receiverName) {
         // TODO(결정필요): cntr_account_type · cntr_account_num · req_client_num에 넣을 값이 명세에 없다. 모의는 비었는지만 본다(가안)
         TransferWithdrawRequest request = new TransferWithdrawRequest(
                 bankTranId,
@@ -140,7 +142,7 @@ public class OpenBankingClient {
                 fintechUseNum,
                 withdrawPrintContent(receiverName),
                 String.valueOf(amount),
-                LocalDateTime.now(KST).format(TRAN_DTIME),
+                requestedAt.atZone(KST).format(TRAN_DTIME),
                 senderName,
                 String.valueOf(senderId),
                 "TR");
