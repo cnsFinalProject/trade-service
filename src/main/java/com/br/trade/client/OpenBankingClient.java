@@ -8,6 +8,8 @@ import com.br.trade.dto.openbanking.AccountLinkRequest;
 import com.br.trade.dto.openbanking.AccountLinkResponse;
 import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
+import com.br.trade.dto.openbanking.TransferDepositRequest;
+import com.br.trade.dto.openbanking.TransferDepositResponse;
 import com.br.trade.dto.openbanking.TransferWithdrawRequest;
 import com.br.trade.dto.openbanking.TransferWithdrawResponse;
 import com.br.trade.dto.openbanking.UserInfoResponse;
@@ -22,6 +24,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
@@ -52,7 +55,8 @@ public class OpenBankingClient {
 
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter TRAN_DTIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
-    private static final int WD_PRINT_CONTENT_LENGTH = 14;
+    private static final int WITHDRAW_PRINT_CONTENT_LENGTH = 14;
+    private static final int DEPOSIT_PRINT_CONTENT_LENGTH = 20;
 
     private final RestClient restClient;
     private final String contractAccountNum;
@@ -133,14 +137,14 @@ public class OpenBankingClient {
      */
     public TransferAnswer withdraw(String bankTranId, Instant requestedAt, long transferId, String fintechUseNum,
                                    long amount, long senderId, String senderName, String receiverName) {
-        // TODO(결정필요): cntr_account_type · cntr_account_num · req_client_num에 넣을 값이 명세에 없다. 모의는 비었는지만 본다(가안)
+        // TODO(결정필요): cntr_account_type · cntr_account_num · req_client_num에 넣을 값이 명세에 없다(입금 · 반환도 같음). 모의는 비었는지만 본다(가안)
         TransferWithdrawRequest request = new TransferWithdrawRequest(
                 bankTranId,
                 "N",
                 contractAccountNum,
                 "T" + transferId,
                 fintechUseNum,
-                withdrawPrintContent(receiverName),
+                printContent(receiverName, WITHDRAW_PRINT_CONTENT_LENGTH),
                 String.valueOf(amount),
                 requestedAt.atZone(KST).format(TRAN_DTIME),
                 senderName,
@@ -148,28 +152,79 @@ public class OpenBankingClient {
                 "TR");
         TransferAnswer answer = transfer(bankTranId, restClient.post()
                 .uri("/v2.0/transfer/withdraw/fin_num")
-                .body(request));
+                .body(request), TransferWithdrawResponse.class, body ->
+                new TransferAnswer(TransferDelivery.RECEIVED, body.rspCode(), body.bankRspCode(), body.apiTranDtm()));
         log.info("오픈뱅킹 이체 INT-OB-01 bank_tran_id={} {} rsp_code={} bank_rsp_code={}",
                 bankTranId, answer.delivery(), answer.rspCode(), answer.bankRspCode());
         return answer;
     }
 
-    /** 보내는 사람 통장 적요. 14자를 넘으면 이름 뒤쪽을 자른다. */
-    private static String withdrawPrintContent(String receiverName) {
-        String content = "바로바로 " + receiverName;
-        return content.substring(0, Math.min(content.length(), WD_PRINT_CONTENT_LENGTH));
+    /** INT-OB-02 입금이체로 받는 사람에게 보낸다. fintechUseNum은 받는 사람 것이다. 부르는 규칙은 {@link #withdraw}와 같다(P1 · P2). */
+    public TransferAnswer deposit(String bankTranId, Instant requestedAt, long transferId, String fintechUseNum,
+                                  long amount, long senderId, String senderName) {
+        return deposit(bankTranId, requestedAt, transferId, fintechUseNum, amount, senderId, senderName,
+                printContent(senderName, DEPOSIT_PRINT_CONTENT_LENGTH));
+    }
+
+    /** INT-OB-02 입금이체로 보낸 사람에게 돌려준다(반환). fintechUseNum은 보낸 사람 것이다. 부르는 규칙은 {@link #withdraw}와 같다(P1 · P2). */
+    public TransferAnswer returnToSender(String bankTranId, Instant requestedAt, long transferId, String fintechUseNum,
+                                         long amount, long senderId, String senderName) {
+        return deposit(bankTranId, requestedAt, transferId, fintechUseNum, amount, senderId, senderName, "바로바로 반환");
+    }
+
+    private TransferAnswer deposit(String bankTranId, Instant requestedAt, long transferId, String fintechUseNum,
+                                   long amount, long senderId, String senderName, String printContent) {
+        TransferDepositRequest request = new TransferDepositRequest(
+                "N",
+                contractAccountNum,
+                "T" + transferId,
+                "off",
+                requestedAt.atZone(KST).format(TRAN_DTIME),
+                "1",
+                List.of(new TransferDepositRequest.Item(
+                        "1",
+                        bankTranId,
+                        fintechUseNum,
+                        printContent,
+                        String.valueOf(amount),
+                        senderName,
+                        String.valueOf(senderId),
+                        "TR")));
+        TransferAnswer answer = transfer(bankTranId, restClient.post()
+                .uri("/v2.0/transfer/deposit/fin_num")
+                .body(request), TransferDepositResponse.class, body -> depositAnswer(bankTranId, body));
+        log.info("오픈뱅킹 이체 INT-OB-02 bank_tran_id={} {} rsp_code={} bank_rsp_code={}",
+                bankTranId, answer.delivery(), answer.rspCode(), answer.bankRspCode());
+        return answer;
+    }
+
+    /** 보낸 1건의 답이 아니면 코드를 믿을 수 없어 모름으로 둔다(P2). */
+    private static TransferAnswer depositAnswer(String bankTranId, TransferDepositResponse body) {
+        List<TransferDepositResponse.Item> items = body.resList();
+        if (items == null || items.size() != 1 || items.getFirst() == null
+                || !bankTranId.equals(items.getFirst().bankTranId())) {
+            log.warn("오픈뱅킹 입금이체 응답이 보낸 1건과 맞지 않음 bank_tran_id={}", bankTranId);
+            return TransferAnswer.without(TransferDelivery.NO_RESPONSE);
+        }
+        return new TransferAnswer(TransferDelivery.RECEIVED, body.rspCode(), items.getFirst().bankRspCode(), body.apiTranDtm());
+    }
+
+    /** 상대 이름이 들어가는 통장 적요. 길이를 넘으면 이름 뒤쪽을 자른다. */
+    private static String printContent(String name, int maxLength) {
+        String content = "바로바로 " + name;
+        return content.substring(0, Math.min(content.length(), maxLength));
     }
 
     /** 예외 문장에는 요청 · 응답 내용이 들어갈 수 있어 예외 종류만 남긴다. */
-    private static TransferAnswer transfer(String bankTranId, RestClient.RequestHeadersSpec<?> request) {
+    private static <T> TransferAnswer transfer(String bankTranId, RestClient.RequestHeadersSpec<?> request,
+                                               Class<T> responseType, Function<T, TransferAnswer> toAnswer) {
         try {
-            ResponseEntity<TransferWithdrawResponse> response =
-                    withinTotalTimeout(() -> request.retrieve().toEntity(TransferWithdrawResponse.class));
-            TransferWithdrawResponse body = response.getBody();
+            ResponseEntity<T> response = withinTotalTimeout(() -> request.retrieve().toEntity(responseType));
+            T body = response.getBody();
             if (response.getStatusCode() != HttpStatus.OK || body == null) {
                 return TransferAnswer.without(TransferDelivery.NO_RESPONSE);
             }
-            return new TransferAnswer(TransferDelivery.RECEIVED, body.rspCode(), body.bankRspCode(), body.apiTranDtm());
+            return toAnswer.apply(body);
         } catch (RuntimeException e) {
             // 이미 나간 요청을 「안 나감」으로 보면 돈이 두 번 움직일 수 있다. 빈 연결을 못 얻은 이 예외 하나만 안 나간 것이다
             if (e instanceof ResourceAccessException && e.getCause() instanceof ConnectionRequestTimeoutException) {
