@@ -2,6 +2,7 @@ package com.br.trade.client;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
+import com.br.trade.config.OpenBankingConfig;
 import com.br.trade.config.OpenBankingProperties;
 import com.br.trade.dto.openbanking.AccountLinkRequest;
 import com.br.trade.dto.openbanking.AccountLinkResponse;
@@ -10,16 +11,24 @@ import com.br.trade.dto.openbanking.UserLookupRequest;
 import com.br.trade.dto.openbanking.UserLookupResponse;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 
 /**
  * 모의 오픈뱅킹을 부르는 단일 창구(외부 API라 RestClient). 오픈뱅킹을 부르는 서비스는 trade 하나다.
  * 매 요청에 X-API-Key를 싣는다. 키 값은 로그에 남기지 않는다.
- * 시간 제한 · 재시도 없음은 {@link com.br.trade.config.OpenBankingConfig}에서 builder에 건다.
+ * 연결 제한 · 재시도 없음 · 리다이렉트 안 따름은 {@link OpenBankingConfig}에서 builder에 걸고, 전체 2초 기한은 여기서 건다.
  * 이체 호출 메서드(출금 · 입금 등)는 처음 쓰는 3.6.3에서 더한다.
  */
 @Slf4j
@@ -41,7 +50,13 @@ public class OpenBankingClient {
         if (StringUtils.hasText(properties.apiKey())) {
             builder.defaultHeader(API_KEY_HEADER, properties.apiKey());
         }
-        this.restClient = builder.build();
+        // 기본 처리기는 4xx · 5xx만 예외로 만들어 3xx 본문을 정상 응답으로 읽는다
+        this.restClient = builder
+                .defaultStatusHandler(HttpStatusCode::is3xxRedirection, (request, response) -> {
+                    throw new RestClientResponseException("오픈뱅킹이 리다이렉트로 답했습니다.",
+                            response.getStatusCode(), response.getStatusText(), null, null, null);
+                })
+                .build();
     }
 
     /** INT-OB-06 모의 사용자 찾기(모의 전용). 거절(A0000이 아님, 이름이 같은 사용자가 1명이 아님)이면 비어 있고, 번호가 없거나 10자가 아니면 500. */
@@ -95,13 +110,13 @@ public class OpenBankingClient {
     }
 
     /**
-     * 응답이 없거나 5xx · 읽을 수 없는 본문이면 503. 4xx는 키나 주소를 잘못 쓴 것이라 500(common의 내부 호출과 같은 기준).
+     * 응답이 없거나 5xx · 3xx · 읽을 수 없는 본문이면 503. 4xx는 키나 주소를 잘못 쓴 것이라 500(common의 내부 호출과 같은 기준).
      * 예외 문장에는 응답 본문이나 주소(user_seq_no)가 들어갈 수 있어 예외 종류만 남긴다.
      */
     private static <T> T call(String api, RestClient.RequestHeadersSpec<?> request, Class<T> responseType) {
         T body;
         try {
-            body = request.retrieve().body(responseType);
+            body = withinTotalTimeout(() -> request.retrieve().body(responseType));
         } catch (HttpClientErrorException e) {
             log.error("오픈뱅킹 호출 오류 {} status={}", api, e.getStatusCode().value());
             throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
@@ -114,6 +129,30 @@ public class OpenBankingClient {
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
         return body;
+    }
+
+    /**
+     * 빈 연결 기다리기부터 본문을 다 받을 때까지 합쳐 2초. 읽기 제한은 「다음 데이터가 올 때까지」라 본문이 조금씩 오면 끝나지 않는다.
+     * 호출을 가상 스레드에 맡긴다. 소켓을 읽던 가상 스레드는 interrupt를 받으면 소켓이 닫혀 요청도 끊긴다.
+     */
+    private static <T> T withinTotalTimeout(Supplier<T> call) {
+        FutureTask<T> task = new FutureTask<>(call::get);
+        Thread.ofVirtual().name("openbanking-call").start(task);
+        try {
+            return task.get(OpenBankingConfig.TOTAL_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            task.cancel(true);
+            throw new ResourceAccessException("오픈뱅킹 호출 전체 기한을 넘겼습니다.");
+        } catch (InterruptedException e) {
+            task.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new ResourceAccessException("오픈뱅킹 호출을 기다리다 중단됐습니다.");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            throw new IllegalStateException("오픈뱅킹 호출이 예상하지 못한 오류로 끝났습니다.");
+        }
     }
 
     RestClient restClient() {

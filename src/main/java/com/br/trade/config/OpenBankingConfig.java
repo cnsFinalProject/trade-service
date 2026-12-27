@@ -17,36 +17,43 @@ import org.springframework.web.client.RestClient;
 @EnableConfigurationProperties(OpenBankingProperties.class)
 public class OpenBankingConfig {
 
-    /** 계획서 기준 이체 2초 제한. 넘으면 결과 모름(P2)으로 보고 거래번호로 조회한다. */
-    static final Duration TIMEOUT = Duration.ofSeconds(2);
+    /** 빈 연결 기다리기부터 본문을 다 받을 때까지의 전체 기한. OpenBankingClient가 건다. 넘으면 결과 모름(P2)이다. */
+    public static final Duration TOTAL_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration POOL_WAIT_TIMEOUT = Duration.ofMillis(200);
+    private static final Duration CONNECT_TIMEOUT = Duration.ofMillis(300);
+    /** 부르는 주소가 오픈뱅킹 하나라 주소별 · 전체가 같다. 기본값은 주소별 5개다. */
+    static final int MAX_CONNECTIONS = 20;
 
-    /** Boot가 준 builder(호출 기록 자동)에 시간 제한과 재시도 없음만 더한다. */
+    /** Boot가 준 builder(호출 기록 자동)에 연결 설정만 더한다. */
     @Bean
     OpenBankingClient openBankingClient(RestClient.Builder builder, OpenBankingProperties properties) {
         return new OpenBankingClient(builder.requestFactory(requestFactory()), properties);
     }
 
-    /** 응답 대기와, 연결 풀이 다 찼을 때 빈 연결을 기다리는 시간(기본 3분)도 2초로 막는다. */
+    /** 연결 풀이 다 찼을 때 빈 연결을 기다리는 시간(기본 3분)과 응답 대기를 막는다. */
     static HttpComponentsClientHttpRequestFactory requestFactory() {
         HttpComponentsClientHttpRequestFactory requestFactory =
                 new HttpComponentsClientHttpRequestFactory(httpClient());
-        requestFactory.setConnectionRequestTimeout(TIMEOUT);
-        requestFactory.setReadTimeout(TIMEOUT);
+        requestFactory.setConnectionRequestTimeout(POOL_WAIT_TIMEOUT);
+        requestFactory.setReadTimeout(TOTAL_TIMEOUT);
         return requestFactory;
     }
 
     /**
-     * 연결 2초, 자동 재시도 끔(P2: 응답이 없으면 다시 보내지 않고 거래번호로 조회한다).
-     * JVM 전체 옵션이 아니라 이 연결기에만 건다.
+     * 자동 재시도 끔(P2: 응답이 없으면 다시 보내지 않고 거래번호로 조회한다). JVM 전체 옵션이 아니라 이 연결기에만 건다.
+     * 리다이렉트를 따라가면 X-API-Key가 다른 주소로 나가므로 따르지 않는다.
      */
     static CloseableHttpClient httpClient() {
         return HttpClients.custom()
                 .setConnectionManager(PoolingHttpClientConnectionManagerBuilder.create()
                         .setDefaultConnectionConfig(ConnectionConfig.custom()
-                                .setConnectTimeout(Timeout.of(TIMEOUT))
+                                .setConnectTimeout(Timeout.of(CONNECT_TIMEOUT))
                                 .build())
+                        .setMaxConnPerRoute(MAX_CONNECTIONS)
+                        .setMaxConnTotal(MAX_CONNECTIONS)
                         .build())
                 .disableAutomaticRetries()
+                .disableRedirectHandling()
                 .build();
     }
 }
