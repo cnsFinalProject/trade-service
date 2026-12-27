@@ -13,6 +13,7 @@ import com.br.trade.repository.OpenBankingUserTokenRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.SQLException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,7 @@ import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -35,6 +37,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class AccountQueryService {
 
     private static final Set<String> ALLOWED_STATUSES = Set.of("PENDING", "ACTIVE");
+    /** MariaDB ER_LOCK_DEADLOCK */
+    private static final int DEADLOCK = 1213;
 
     private final OpenBankingUserTokenRepository userTokenRepository;
     private final UserClient userClient;
@@ -77,8 +81,7 @@ public class AccountQueryService {
             return Optional.empty();
         }
 
-        Integer inserted = transactionTemplate.execute(
-                status -> userTokenRepository.insertIfAbsent(userId, found.get(), Auditor.current()));
+        int inserted = saveLink(userId, found.get());
         // 처음 두 요청이 겹치면 늦은 쪽은 0줄이다. 어느 쪽이든 저장된 짝을 다시 읽어 쓴다
         Optional<String> linked = findLinked(userId);
         if (linked.isEmpty()) {
@@ -88,6 +91,29 @@ public class AccountQueryService {
             log.info("오픈뱅킹 짝 {} userId={}", inserted == 1 ? "새로 만듦" : "있음", userId);
         }
         return linked;
+    }
+
+    /** 짝 저장이 겹쳐 교착이 나면 새 트랜잭션에서 한 번만 다시 저장한다. user · 오픈뱅킹은 다시 부르지 않는다. */
+    private int saveLink(long userId, String userSeqNo) {
+        try {
+            return insertLink(userId, userSeqNo);
+        } catch (CannotAcquireLockException e) {
+            if (!isDeadlock(e)) {
+                throw e;
+            }
+            log.warn("오픈뱅킹 짝 저장이 겹쳐 교착이 남. 한 번 다시 저장함 userId={}", userId);
+            return insertLink(userId, userSeqNo);
+        }
+    }
+
+    private int insertLink(long userId, String userSeqNo) {
+        return transactionTemplate.execute(
+                status -> userTokenRepository.insertIfAbsent(userId, userSeqNo, Auditor.current()));
+    }
+
+    /** 잠금 대기 시간 초과(1205)도 같은 스프링 예외로 와서 DB 오류 번호로 가른다. */
+    private static boolean isDeadlock(CannotAcquireLockException e) {
+        return e.getRootCause() instanceof SQLException cause && cause.getErrorCode() == DEADLOCK;
     }
 
     private Optional<String> findLinked(long userId) {

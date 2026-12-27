@@ -1,6 +1,12 @@
 package com.br.trade.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -13,6 +19,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -23,22 +30,29 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.hibernate.exception.LockAcquisitionException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -77,7 +91,7 @@ class AccountQueryServiceTest {
 
     @Autowired
     MockMvc mockMvc;
-    @Autowired
+    @MockitoSpyBean
     OpenBankingUserTokenRepository repository;
     @Autowired
     TransactionTemplate transactionTemplate;
@@ -303,6 +317,47 @@ class AccountQueryServiceTest {
         assertThat(repository.count()).isEqualTo(1);
     }
 
+    @Test
+    void 짝_저장에서_교착이_한_번_나면_저장만_다시_하고_계좌를_준다(CapturedOutput output) throws Exception {
+        // 리포지토리는 인터페이스라 doCallRealMethod를 못 쓴다. spy의 기본 동작이 진짜 저장이다
+        Answer<?> realSave = mockingDetails(repository).getMockCreationSettings().getDefaultAnswer();
+        doThrow(lockFailure(1213)).doAnswer(realSave).when(repository).insertIfAbsent(anyLong(), any(), any());
+
+        call(USER_ID).andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1));
+
+        verify(repository, times(2)).insertIfAbsent(anyLong(), any(), any());
+        assertThat(repository.count()).isEqualTo(1);
+        assertThat(user.calls("/internal/users/")).isEqualTo(1);
+        assertThat(openBanking.calls("/mock/users/lookup")).isEqualTo(1);
+        assertThat(output.getAll()).containsOnlyOnce("교착이 남. 한 번 다시 저장함 userId=7");
+    }
+
+    @Test
+    void 짝_저장에서_교착이_두_번_나면_더_되풀이하지_않고_500이다() throws Exception {
+        doThrow(lockFailure(1213)).when(repository).insertIfAbsent(anyLong(), any(), any());
+
+        call(USER_ID).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"));
+
+        verify(repository, times(2)).insertIfAbsent(anyLong(), any(), any());
+        assertThat(openBanking.calls("/mock/users/lookup")).isEqualTo(1);
+        assertThat(openBanking.calls("/v2.0/user/me")).isZero();
+    }
+
+    static List<DataAccessException> 교착이_아닌_DB_오류() {
+        return List.of(lockFailure(1205), new DataIntegrityViolationException("가짜 제약 위반"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("교착이_아닌_DB_오류")
+    void 교착이_아닌_DB_오류면_다시_저장하지_않는다(DataAccessException failure) throws Exception {
+        doThrow(failure).when(repository).insertIfAbsent(anyLong(), any(), any());
+
+        call(USER_ID).andExpect(status().isInternalServerError());
+
+        verify(repository, times(1)).insertIfAbsent(anyLong(), any(), any());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"", "wrong-token"})
     void 서비스_토큰이_없거나_틀리면_401이고_아무것도_부르지_않는다(String token) throws Exception {
@@ -341,6 +396,12 @@ class AccountQueryServiceTest {
 
     private void link(long userId) {
         transactionTemplate.executeWithoutResult(status -> repository.insertIfAbsent(userId, USER_SEQ_NO, "SVC:trade-service"));
+    }
+
+    /** 교착(1213)이 진짜 DB에서 오는 모양. Hibernate는 잠금 대기 시간 초과(1205)도 이 예외의 하위 종류로 바꾼다. */
+    private static CannotAcquireLockException lockFailure(int errorCode) {
+        SQLException cause = new SQLException("가짜 잠금 오류", "40001", errorCode);
+        return new CannotAcquireLockException("가짜 잠금 오류", new LockAcquisitionException("가짜 잠금 오류", cause));
     }
 
     private static String summary(String userStatus) {
