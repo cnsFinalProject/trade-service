@@ -13,7 +13,7 @@ import org.springframework.util.StringUtils;
  *
  * @param baseUrl 모의 오픈뱅킹 주소
  * @param apiKey  모의 오픈뱅킹에 보내는 X-API-Key 값. 로그에 남기지 않는다
- * @param orgCode 이용기관코드 영문 · 숫자 10자. bank_tran_id 앞 10자리
+ * @param orgCode 이용기관코드 영문 대문자 · 숫자 10자. bank_tran_id 앞 10자리
  */
 @Slf4j
 @ConfigurationProperties(prefix = "br.openbanking")
@@ -24,8 +24,8 @@ public record OpenBankingProperties(
         String orgCode
 ) {
     static final String DEFAULT_ORG_CODE = "M202612345";
-    /** bank_tran_id 앞 10자리에 그대로 들어가므로 영문 · 숫자 10자만 받는다. */
-    private static final Pattern ORG_CODE_PATTERN = Pattern.compile("^[A-Za-z0-9]{10}$");
+    /** bank_tran_id 앞 10자리에 그대로 들어가고, 은행이 영문 대문자 · 숫자만 받는다. */
+    private static final Pattern ORG_CODE_PATTERN = Pattern.compile("^[A-Z0-9]{10}$");
 
     public OpenBankingProperties {
         if (mode == null) {
@@ -39,7 +39,7 @@ public record OpenBankingProperties(
             orgCode = DEFAULT_ORG_CODE;
         }
         if (!ORG_CODE_PATTERN.matcher(orgCode).matches()) {
-            throw new IllegalStateException("br.openbanking.org-code는 영문 · 숫자 10자여야 합니다.");
+            throw new IllegalStateException("br.openbanking.org-code는 영문 대문자 · 숫자 10자여야 합니다.");
         }
         if (!StringUtils.hasText(baseUrl)) {
             log.warn("br.openbanking.base-url(OPENBANKING_BASE_URL)이 비어 있습니다. 오픈뱅킹 호출은 실패합니다.");

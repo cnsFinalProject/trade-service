@@ -70,8 +70,8 @@ class OpenBankingPropertiesTest {
     }
 
     @ParameterizedTest(name = "[{0}]")
-    @ValueSource(strings = {"M2026-1234", "M2026 1234"})
-    void 이용기관코드에_하이픈이나_공백이_있으면_10자여도_서버가_시작할_때_멈춘다(String orgCode) {
+    @ValueSource(strings = {"M2026-1234", "M2026 1234", "m202612345", "M20261234a"})
+    void 이용기관코드에_하이픈이나_공백이나_소문자가_있으면_10자여도_서버가_시작할_때_멈춘다(String orgCode) {
         contextRunner.withPropertyValues("br.openbanking.org-code=" + orgCode)
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure().rootCause().hasMessageContaining("org-code"));
