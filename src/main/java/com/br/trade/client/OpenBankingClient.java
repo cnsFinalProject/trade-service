@@ -2,25 +2,44 @@ package com.br.trade.client;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
+import com.br.trade.config.OpenBankingConfig;
 import com.br.trade.config.OpenBankingProperties;
 import com.br.trade.dto.openbanking.AccountLinkRequest;
 import com.br.trade.dto.openbanking.AccountLinkResponse;
+import com.br.trade.dto.openbanking.TransferAnswer;
+import com.br.trade.dto.openbanking.TransferDelivery;
+import com.br.trade.dto.openbanking.TransferWithdrawRequest;
+import com.br.trade.dto.openbanking.TransferWithdrawResponse;
 import com.br.trade.dto.openbanking.UserInfoResponse;
 import com.br.trade.dto.openbanking.UserLookupRequest;
 import com.br.trade.dto.openbanking.UserLookupResponse;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 
 /**
  * 모의 오픈뱅킹을 부르는 단일 창구(외부 API라 RestClient). 오픈뱅킹을 부르는 서비스는 trade 하나다.
  * 매 요청에 X-API-Key를 싣는다. 키 값은 로그에 남기지 않는다.
- * 시간 제한 · 재시도 없음은 {@link com.br.trade.config.OpenBankingConfig}에서 builder에 건다.
- * 이체 호출 메서드(출금 · 입금 등)는 처음 쓰는 3.6.3에서 더한다.
+ * 연결 제한 · 재시도 없음 · 리다이렉트 안 따름은 {@link OpenBankingConfig}에서 builder에 걸고, 전체 2초 기한은 여기서 건다.
+ * 조회는 실패를 예외로, 이체는 {@link TransferAnswer}로 돌려준다.
  */
 @Slf4j
 public class OpenBankingClient {
@@ -31,7 +50,12 @@ public class OpenBankingClient {
     private static final String BANK_RSP_NO_ACCOUNT = "404";
     private static final int USER_SEQ_NO_LENGTH = 10; // 금결원 AN(10), opbk_user_no VARCHAR(10)
 
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
+    private static final DateTimeFormatter TRAN_DTIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+    private static final int WD_PRINT_CONTENT_LENGTH = 14;
+
     private final RestClient restClient;
+    private final String contractAccountNum;
 
     public OpenBankingClient(RestClient.Builder builder, OpenBankingProperties properties) {
         // 비어 있으면 켜질 때 경고만 남기고(OpenBankingProperties) 호출은 실패하게 둔다
@@ -41,7 +65,14 @@ public class OpenBankingClient {
         if (StringUtils.hasText(properties.apiKey())) {
             builder.defaultHeader(API_KEY_HEADER, properties.apiKey());
         }
-        this.restClient = builder.build();
+        // 기본 처리기는 4xx · 5xx만 예외로 만들어 3xx 본문을 정상 응답으로 읽는다
+        this.restClient = builder
+                .defaultStatusHandler(HttpStatusCode::is3xxRedirection, (request, response) -> {
+                    throw new RestClientResponseException("오픈뱅킹이 리다이렉트로 답했습니다.",
+                            response.getStatusCode(), response.getStatusText(), null, null, null);
+                })
+                .build();
+        this.contractAccountNum = properties.contractAccountNum();
     }
 
     /** INT-OB-06 모의 사용자 찾기(모의 전용). 거절(A0000이 아님, 이름이 같은 사용자가 1명이 아님)이면 비어 있고, 번호가 없거나 10자가 아니면 500. */
@@ -95,13 +126,74 @@ public class OpenBankingClient {
     }
 
     /**
-     * 응답이 없거나 5xx · 읽을 수 없는 본문이면 503. 4xx는 키나 주소를 잘못 쓴 것이라 500(common의 내부 호출과 같은 기준).
+     * INT-OB-01 출금이체. 부르기 전에 이 거래번호의 단계를 저장하고 커밋해야 한다(P1).
+     * requestedAt은 그 단계에 저장 · 커밋한 요청 시각(tb_rmt_stp_d.dmnd_dt)을 그대로 넘긴다.
+     * 결과조회가 그 날짜로 원거래를 찾으므로, 다시 구하면 0시를 걸칠 때 날짜가 어긋난다.
+     * 예외를 던지지 않고 요청이 어디까지 갔는지로 답한다. 결과를 몰라도 다시 보내지 않는다(P2).
+     */
+    public TransferAnswer withdraw(String bankTranId, Instant requestedAt, long transferId, String fintechUseNum,
+                                   long amount, long senderId, String senderName, String receiverName) {
+        // TODO(결정필요): cntr_account_type · cntr_account_num · req_client_num에 넣을 값이 명세에 없다. 모의는 비었는지만 본다(가안)
+        TransferWithdrawRequest request = new TransferWithdrawRequest(
+                bankTranId,
+                "N",
+                contractAccountNum,
+                "T" + transferId,
+                fintechUseNum,
+                withdrawPrintContent(receiverName),
+                String.valueOf(amount),
+                requestedAt.atZone(KST).format(TRAN_DTIME),
+                senderName,
+                String.valueOf(senderId),
+                "TR");
+        TransferAnswer answer = transfer(bankTranId, restClient.post()
+                .uri("/v2.0/transfer/withdraw/fin_num")
+                .body(request));
+        log.info("오픈뱅킹 이체 INT-OB-01 bank_tran_id={} {} rsp_code={} bank_rsp_code={}",
+                bankTranId, answer.delivery(), answer.rspCode(), answer.bankRspCode());
+        return answer;
+    }
+
+    /** 보내는 사람 통장 적요. 14자를 넘으면 이름 뒤쪽을 자른다. */
+    private static String withdrawPrintContent(String receiverName) {
+        String content = "바로바로 " + receiverName;
+        return content.substring(0, Math.min(content.length(), WD_PRINT_CONTENT_LENGTH));
+    }
+
+    /** 예외 문장에는 요청 · 응답 내용이 들어갈 수 있어 예외 종류만 남긴다. */
+    private static TransferAnswer transfer(String bankTranId, RestClient.RequestHeadersSpec<?> request) {
+        try {
+            ResponseEntity<TransferWithdrawResponse> response =
+                    withinTotalTimeout(() -> request.retrieve().toEntity(TransferWithdrawResponse.class));
+            TransferWithdrawResponse body = response.getBody();
+            if (response.getStatusCode() != HttpStatus.OK || body == null) {
+                return TransferAnswer.without(TransferDelivery.NO_RESPONSE);
+            }
+            return new TransferAnswer(TransferDelivery.RECEIVED, body.rspCode(), body.bankRspCode(), body.apiTranDtm());
+        } catch (RuntimeException e) {
+            // 이미 나간 요청을 「안 나감」으로 보면 돈이 두 번 움직일 수 있다. 빈 연결을 못 얻은 이 예외 하나만 안 나간 것이다
+            if (e instanceof ResourceAccessException && e.getCause() instanceof ConnectionRequestTimeoutException) {
+                log.warn("오픈뱅킹 이체 요청이 나가지 않음 bank_tran_id={} {}", bankTranId, e.getCause().getClass().getSimpleName());
+                return TransferAnswer.without(TransferDelivery.NOT_SENT);
+            }
+            if (e instanceof RestClientResponseException response && response.getStatusCode().is4xxClientError()) {
+                // 키 · 주소 설정 오류라 사람이 고쳐야 한다(운영자 알람)
+                log.error("오픈뱅킹 이체 호출 오류 bank_tran_id={} {}", bankTranId, e.getClass().getSimpleName());
+                return TransferAnswer.without(TransferDelivery.CLIENT_ERROR);
+            }
+            log.warn("오픈뱅킹 이체 응답 없음 bank_tran_id={} {}", bankTranId, e.getClass().getSimpleName());
+            return TransferAnswer.without(TransferDelivery.NO_RESPONSE);
+        }
+    }
+
+    /**
+     * 응답이 없거나 5xx · 3xx · 읽을 수 없는 본문이면 503. 4xx는 키나 주소를 잘못 쓴 것이라 500(common의 내부 호출과 같은 기준).
      * 예외 문장에는 응답 본문이나 주소(user_seq_no)가 들어갈 수 있어 예외 종류만 남긴다.
      */
     private static <T> T call(String api, RestClient.RequestHeadersSpec<?> request, Class<T> responseType) {
         T body;
         try {
-            body = request.retrieve().body(responseType);
+            body = withinTotalTimeout(() -> request.retrieve().body(responseType));
         } catch (HttpClientErrorException e) {
             log.error("오픈뱅킹 호출 오류 {} status={}", api, e.getStatusCode().value());
             throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
@@ -114,6 +206,31 @@ public class OpenBankingClient {
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
         return body;
+    }
+
+    /**
+     * 빈 연결 기다리기부터 본문을 다 받을 때까지 합쳐 2초. 읽기 제한은 「다음 데이터가 올 때까지」라 본문이 조금씩 오면 끝나지 않는다.
+     * 호출을 가상 스레드에 맡긴다. 소켓을 읽던 가상 스레드는 interrupt를 받으면 소켓이 닫혀 요청도 끊긴다.
+     * 여기서 만드는 예외에는 원인을 붙이지 않는다. 이미 나간 요청이 「안 나감」으로 보이면 안 된다.
+     */
+    private static <T> T withinTotalTimeout(Supplier<T> call) {
+        FutureTask<T> task = new FutureTask<>(call::get);
+        Thread.ofVirtual().name("openbanking-call").start(task);
+        try {
+            return task.get(OpenBankingConfig.TOTAL_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            task.cancel(true);
+            throw new ResourceAccessException("오픈뱅킹 호출 전체 기한을 넘겼습니다.");
+        } catch (InterruptedException e) {
+            task.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new ResourceAccessException("오픈뱅킹 호출을 기다리다 중단됐습니다.");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            throw new IllegalStateException("오픈뱅킹 호출이 예상하지 못한 오류로 끝났습니다.");
+        }
     }
 
     RestClient restClient() {

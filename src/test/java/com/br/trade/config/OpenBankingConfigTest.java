@@ -11,7 +11,6 @@ import java.net.Socket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -50,7 +49,7 @@ class OpenBankingConfigTest {
 
     @Test
     @Timeout(10)
-    void 연결_풀이_다_차면_기본_3분이_아니라_2초만_기다리고_실패한다() throws Exception {
+    void 연결_풀이_다_차면_기본_3분이_아니라_200ms만_기다리고_실패한다() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
             exchange.sendResponseHeaders(200, 1);
@@ -62,7 +61,7 @@ class OpenBankingConfigTest {
         HttpComponentsClientHttpRequestFactory requestFactory = OpenBankingConfig.requestFactory();
         try {
             // 응답 본문을 읽지도 닫지도 않으면 연결이 풀로 돌아가지 않는다
-            for (int i = 0; i < PoolingHttpClientConnectionManager.DEFAULT_MAX_CONNECTIONS_PER_ROUTE; i++) {
+            for (int i = 0; i < 20; i++) {
                 requestFactory.createRequest(uri, HttpMethod.GET).execute();
             }
 
@@ -70,8 +69,8 @@ class OpenBankingConfigTest {
             assertThatThrownBy(() -> requestFactory.createRequest(uri, HttpMethod.GET).execute())
                     .isInstanceOf(ConnectionRequestTimeoutException.class);
             assertThat(Duration.ofNanos(System.nanoTime() - startedAt))
-                    .isGreaterThanOrEqualTo(Duration.ofMillis(1500))
-                    .isLessThan(Duration.ofMillis(3500));
+                    .isGreaterThanOrEqualTo(Duration.ofMillis(150))
+                    .isLessThan(Duration.ofMillis(1500));
         } finally {
             requestFactory.destroy();
             server.stop(0);

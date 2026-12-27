@@ -107,9 +107,11 @@ class OpenBankingClientTest {
     }
 
     @Test
-    void 응답이_없거나_5xx거나_읽을_수_없으면_503이고_사용자_번호를_로그에_남기지_않는다(CapturedOutput output) {
+    void 응답이_없거나_5xx_3xx거나_읽을_수_없으면_503이고_사용자_번호를_로그에_남기지_않는다(CapturedOutput output) {
         assertFails(withException(new IOException("연결 끊김")), CommonErrorCode.UPSTREAM_UNAVAILABLE);
         assertFails(withStatus(HttpStatus.INTERNAL_SERVER_ERROR), CommonErrorCode.UPSTREAM_UNAVAILABLE);
+        assertFails(withStatus(HttpStatus.FOUND).body("{\"rsp_code\":\"A0000\"}").contentType(MediaType.APPLICATION_JSON),
+                CommonErrorCode.UPSTREAM_UNAVAILABLE);
         assertFails(json("{깨진 본문"), CommonErrorCode.UPSTREAM_UNAVAILABLE);
         assertFails(withSuccess(), CommonErrorCode.UPSTREAM_UNAVAILABLE);
 
@@ -149,6 +151,6 @@ class OpenBankingClientTest {
     }
 
     private static OpenBankingProperties properties(String baseUrl, String apiKey) {
-        return new OpenBankingProperties(null, baseUrl, apiKey, null);
+        return new OpenBankingProperties(null, baseUrl, apiKey, null, null);
     }
 }

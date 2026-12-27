@@ -36,10 +36,9 @@ class BankTranIdGeneratorTest {
 
     @BeforeEach
     void setUp() {
-        // 시퀀스는 DB 담당의 V5에서 만든다. 여기서는 테스트용으로 직접 만든다
-        jdbcClient.sql("DROP SEQUENCE IF EXISTS sq_bank_dlng_id").update();
-        jdbcClient.sql("CREATE SEQUENCE sq_bank_dlng_id START WITH 1 INCREMENT BY 1").update();
-        generator = new BankTranIdGenerator(jdbcClient, new OpenBankingProperties(null, null, null, null));
+        // Flyway V5가 만든 시퀀스를 처음으로 되돌린다
+        jdbcClient.sql("ALTER SEQUENCE sq_bank_dlng_id RESTART WITH 1").update();
+        generator = new BankTranIdGenerator(jdbcClient, new OpenBankingProperties(null, null, null, null, null));
     }
 
     @Test
@@ -79,9 +78,12 @@ class BankTranIdGeneratorTest {
     }
 
     @Test
-    void 일련번호가_9자리를_넘으면_잘라_쓰지_않고_멈춘다() {
-        jdbcClient.sql("ALTER SEQUENCE sq_bank_dlng_id RESTART WITH 1000000000").update();
+    void 일련번호_9자리를_다_쓰면_처음으로_돌아가지_않고_멈춘다() {
+        jdbcClient.sql("ALTER SEQUENCE sq_bank_dlng_id RESTART WITH 999999999").update();
 
-        assertThatThrownBy(generator::next).isInstanceOf(IllegalStateException.class);
+        assertThat(generator.next()).isEqualTo("M202612345U999999999");
+
+        assertThatThrownBy(generator::next).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("다 썼습니다");
     }
 }

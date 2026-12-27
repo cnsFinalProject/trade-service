@@ -1,0 +1,13 @@
+package com.br.trade.dto.openbanking;
+
+/** 이체 요청이 어디까지 갔나. NOT_SENT만 돈이 안 움직인 것이 확실하고, NO_RESPONSE · CLIENT_ERROR는 결과를 모른다(P2). */
+public enum TransferDelivery {
+    /** HTTP 200이고 본문을 읽음 */
+    RECEIVED,
+    /** 연결 풀에서 빈 연결을 못 얻어 요청이 나가지 않음 */
+    NOT_SENT,
+    /** 시간 초과 · 연결 거절 · 끊김 · 3xx · 5xx · 깨진 본문 · 빈 본문 */
+    NO_RESPONSE,
+    /** 4xx. 키 · 주소 설정 오류 */
+    CLIENT_ERROR
+}
