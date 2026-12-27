@@ -10,11 +10,13 @@ import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
 import com.br.trade.dto.openbanking.TransferDepositRequest;
 import com.br.trade.dto.openbanking.TransferDepositResponse;
+import com.br.trade.dto.openbanking.TransferResultRequest;
 import com.br.trade.dto.openbanking.TransferWithdrawRequest;
 import com.br.trade.dto.openbanking.TransferWithdrawResponse;
 import com.br.trade.dto.openbanking.UserInfoResponse;
 import com.br.trade.dto.openbanking.UserLookupRequest;
 import com.br.trade.dto.openbanking.UserLookupResponse;
+import com.br.trade.entity.TransferStepType;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -42,7 +44,7 @@ import org.springframework.web.client.RestClientResponseException;
  * 모의 오픈뱅킹을 부르는 단일 창구(외부 API라 RestClient). 오픈뱅킹을 부르는 서비스는 trade 하나다.
  * 매 요청에 X-API-Key를 싣는다. 키 값은 로그에 남기지 않는다.
  * 연결 제한 · 재시도 없음 · 리다이렉트 안 따름은 {@link OpenBankingConfig}에서 builder에 걸고, 전체 2초 기한은 여기서 건다.
- * 조회는 실패를 예외로, 이체는 {@link TransferAnswer}로 돌려준다.
+ * 계좌 조회 · 연결은 실패를 예외로, 이체와 이체결과조회는 {@link TransferAnswer}로 돌려준다.
  */
 @Slf4j
 public class OpenBankingClient {
@@ -55,6 +57,7 @@ public class OpenBankingClient {
 
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter TRAN_DTIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+    private static final DateTimeFormatter TRAN_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final int WITHDRAW_PRINT_CONTENT_LENGTH = 14;
     private static final int DEPOSIT_PRINT_CONTENT_LENGTH = 20;
 
@@ -150,7 +153,7 @@ public class OpenBankingClient {
                 senderName,
                 String.valueOf(senderId),
                 "TR");
-        TransferAnswer answer = transfer(bankTranId, restClient.post()
+        TransferAnswer answer = transfer("이체", bankTranId, restClient.post()
                 .uri("/v2.0/transfer/withdraw/fin_num")
                 .body(request), TransferWithdrawResponse.class, body ->
                 new TransferAnswer(TransferDelivery.RECEIVED, body.rspCode(), body.bankRspCode(), body.apiTranDtm()));
@@ -190,20 +193,43 @@ public class OpenBankingClient {
                         senderName,
                         String.valueOf(senderId),
                         "TR")));
-        TransferAnswer answer = transfer(bankTranId, restClient.post()
+        TransferAnswer answer = transfer("이체", bankTranId, restClient.post()
                 .uri("/v2.0/transfer/deposit/fin_num")
-                .body(request), TransferDepositResponse.class, body -> depositAnswer(bankTranId, body));
+                .body(request), TransferDepositResponse.class, body -> singleItemAnswer("이체", bankTranId, body));
         log.info("오픈뱅킹 이체 INT-OB-02 bank_tran_id={} {} rsp_code={} bank_rsp_code={}",
                 bankTranId, answer.delivery(), answer.rspCode(), answer.bankRspCode());
         return answer;
     }
 
+    /**
+     * INT-OB-03 이체결과조회. 결과를 모르는 이체를 같은 거래번호로 확정한다(P2). 답은 ResultClassifier.classifyResult로 나눈다.
+     * 단계 종류 · 거래번호 · 요청 시각 · 금액은 단계에 저장한 값을 그대로 넘긴다. 다시 구하거나 계산하지 않는다.
+     * 종류나 금액이 원거래와 다르면 오픈뱅킹이 계속 「처리 중」(A0001 + 400)으로 답해 확정되지 않는다.
+     */
+    public TransferAnswer inquireResult(TransferStepType stepType, String bankTranId, Instant requestedAt, long amount) {
+        TransferResultRequest request = new TransferResultRequest(
+                stepType == TransferStepType.WITHDRAW ? "1" : "2",
+                Instant.now().atZone(KST).format(TRAN_DTIME),
+                "1",
+                List.of(new TransferResultRequest.Item(
+                        "1",
+                        bankTranId,
+                        requestedAt.atZone(KST).format(TRAN_DATE),
+                        String.valueOf(amount))));
+        TransferAnswer answer = transfer("결과조회", bankTranId, restClient.post()
+                .uri("/v2.0/transfer/result")
+                .body(request), TransferDepositResponse.class, body -> singleItemAnswer("결과조회", bankTranId, body));
+        log.info("오픈뱅킹 결과조회 INT-OB-03 bank_tran_id={} {} rsp_code={} bank_rsp_code={}",
+                bankTranId, answer.delivery(), answer.rspCode(), answer.bankRspCode());
+        return answer;
+    }
+
     /** 보낸 1건의 답이 아니면 코드를 믿을 수 없어 모름으로 둔다(P2). */
-    private static TransferAnswer depositAnswer(String bankTranId, TransferDepositResponse body) {
+    private static TransferAnswer singleItemAnswer(String action, String bankTranId, TransferDepositResponse body) {
         List<TransferDepositResponse.Item> items = body.resList();
         if (items == null || items.size() != 1 || items.getFirst() == null
                 || !bankTranId.equals(items.getFirst().bankTranId())) {
-            log.warn("오픈뱅킹 입금이체 응답이 보낸 1건과 맞지 않음 bank_tran_id={}", bankTranId);
+            log.warn("오픈뱅킹 {} 응답이 보낸 1건과 맞지 않음 bank_tran_id={}", action, bankTranId);
             return TransferAnswer.without(TransferDelivery.NO_RESPONSE);
         }
         return new TransferAnswer(TransferDelivery.RECEIVED, body.rspCode(), items.getFirst().bankRspCode(), body.apiTranDtm());
@@ -215,8 +241,8 @@ public class OpenBankingClient {
         return content.substring(0, Math.min(content.length(), maxLength));
     }
 
-    /** 예외 문장에는 요청 · 응답 내용이 들어갈 수 있어 예외 종류만 남긴다. */
-    private static <T> TransferAnswer transfer(String bankTranId, RestClient.RequestHeadersSpec<?> request,
+    /** 이체와 이체결과조회가 함께 쓴다. action은 로그 구분용이다. 예외 문장에는 요청 · 응답 내용이 들어갈 수 있어 예외 종류만 남긴다. */
+    private static <T> TransferAnswer transfer(String action, String bankTranId, RestClient.RequestHeadersSpec<?> request,
                                                Class<T> responseType, Function<T, TransferAnswer> toAnswer) {
         try {
             ResponseEntity<T> response = withinTotalTimeout(() -> request.retrieve().toEntity(responseType));
@@ -228,15 +254,15 @@ public class OpenBankingClient {
         } catch (RuntimeException e) {
             // 이미 나간 요청을 「안 나감」으로 보면 돈이 두 번 움직일 수 있다. 빈 연결을 못 얻은 이 예외 하나만 안 나간 것이다
             if (e instanceof ResourceAccessException && e.getCause() instanceof ConnectionRequestTimeoutException) {
-                log.warn("오픈뱅킹 이체 요청이 나가지 않음 bank_tran_id={} {}", bankTranId, e.getCause().getClass().getSimpleName());
+                log.warn("오픈뱅킹 {} 요청이 나가지 않음 bank_tran_id={} {}", action, bankTranId, e.getCause().getClass().getSimpleName());
                 return TransferAnswer.without(TransferDelivery.NOT_SENT);
             }
             if (e instanceof RestClientResponseException response && response.getStatusCode().is4xxClientError()) {
                 // 키 · 주소 설정 오류라 사람이 고쳐야 한다(운영자 알람)
-                log.error("오픈뱅킹 이체 호출 오류 bank_tran_id={} {}", bankTranId, e.getClass().getSimpleName());
+                log.error("오픈뱅킹 {} 호출 오류 bank_tran_id={} {}", action, bankTranId, e.getClass().getSimpleName());
                 return TransferAnswer.without(TransferDelivery.CLIENT_ERROR);
             }
-            log.warn("오픈뱅킹 이체 응답 없음 bank_tran_id={} {}", bankTranId, e.getClass().getSimpleName());
+            log.warn("오픈뱅킹 {} 응답 없음 bank_tran_id={} {}", action, bankTranId, e.getClass().getSimpleName());
             return TransferAnswer.without(TransferDelivery.NO_RESPONSE);
         }
     }
