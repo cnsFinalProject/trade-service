@@ -1,0 +1,27 @@
+package com.br.trade.repository;
+
+import com.br.trade.entity.TransferStep;
+import com.br.trade.entity.TransferStepStatus;
+import java.time.Instant;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+
+public interface TransferStepRepository extends JpaRepository<TransferStep, Long> {
+
+    /**
+     * P4: 아직 확정되지 않은 단계(REQUESTED · UNKNOWN)만 바꾸고 바뀐 줄 수를 돌려준다. 확정된 단계는 0줄이고 그대로다.
+     * to가 UNKNOWN이면 결과 모름으로 두고 조회로 확정한다(P2). REQUESTED로는 되돌리지 않는다(0줄).
+     * completedAt은 SUCCEEDED일 때만 넣는다. actor는 Auditor.current(), 수정 시각은 DB가 채운다.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update TransferStep s
+               set s.status = :to, s.completedAt = :completedAt, s.updatedBy = :actor
+             where s.id = :id
+               and s.status in (com.br.trade.entity.TransferStepStatus.REQUESTED,
+                                com.br.trade.entity.TransferStepStatus.UNKNOWN)
+               and :to <> com.br.trade.entity.TransferStepStatus.REQUESTED
+            """)
+    int finish(long id, TransferStepStatus to, Instant completedAt, String actor);
+}
