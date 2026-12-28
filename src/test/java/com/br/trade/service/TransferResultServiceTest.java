@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.br.common.error.BusinessException;
 import com.br.common.event.EventPublisher;
+import com.br.common.event.ProcessedEvents;
 import com.br.trade.config.OpenBankingProperties;
 import com.br.trade.dto.openbanking.TransferOutcome;
 import com.br.trade.dto.openbanking.TransferResult;
@@ -55,7 +56,8 @@ import org.testcontainers.utility.DockerImageName;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnableConfigurationProperties(OpenBankingProperties.class)
-@Import({TransferService.class, TransferResultService.class, BankTranIdGenerator.class, EventPublisher.class})
+@Import({TransferService.class, TransferResultService.class, BankTranIdGenerator.class, EventPublisher.class,
+        ProcessedEvents.class})
 @ImportAutoConfiguration(JacksonAutoConfiguration.class)
 @ExtendWith(OutputCaptureExtension.class)
 @Testcontainers

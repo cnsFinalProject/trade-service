@@ -11,6 +11,8 @@ spring:
       group-id: ${spring.application.name}
       # 읽은 위치 기록이 없으면 남은 가장 오래된 이벤트부터 읽는다
       auto-offset-reset: earliest
+      # 한 건이 은행을 두 번 부른다. 많이 읽으면 처리가 길어져 Kafka가 멈춘 것으로 볼 수 있다(기본 500)
+      max-poll-records: 10
   jpa:
     open-in-view: false
   cloud:

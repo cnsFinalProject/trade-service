@@ -1,6 +1,7 @@
 package com.br.trade.service;
 
 import com.br.common.event.EventPublisher;
+import com.br.common.event.ProcessedEvents;
 import com.br.common.persistence.Auditor;
 import com.br.common.persistence.ConditionalUpdate;
 import com.br.trade.dto.transfer.ScheduleItem;
@@ -24,6 +25,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
@@ -42,7 +44,14 @@ public class TransferService {
     private final TransferStepRepository stepRepository;
     private final BankTranIdGenerator bankTranIdGenerator;
     private final EventPublisher eventPublisher;
+    private final ProcessedEvents processedEvents;
     private final JsonMapper jsonMapper;
+
+    /** 이벤트로 온 대여 송금을 접수한다. 이미 처리한 이벤트면 빈 값이다. 처리 기록과 접수는 한 트랜잭션이다. */
+    @Transactional
+    public Optional<TransferStep> acceptDisbursement(ConsumerRecord<?, ?> record, TransferDisburseRequest request) {
+        return processedEvents.firstTime(record) ? acceptDisbursement(request) : Optional.empty();
+    }
 
     /**
      * 대여 송금을 접수한다. 새로 만들었으면 보낼 출금 단계를, 이미 있던 요청이거나 보낼 수 없는 요청이면 빈 값을 준다.
