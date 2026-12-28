@@ -7,8 +7,7 @@ import tools.jackson.databind.PropertyNamingStrategies.SnakeCaseStrategy;
 import tools.jackson.databind.annotation.JsonNaming;
 
 /**
- * F-TR-18 거래내역조회 응답 중 trade가 쓰는 칸만. 거절이면 resList가 비어 있다.
- * TODO(결정필요): 칸 이름은 모의 오픈뱅킹의 가안이다. 바뀌면 여기도 같이 고친다.
+ * INT-OB-08 거래내역조회 응답 중 trade가 쓰는 칸만. 거절이면 resList가 비어 있다.
  */
 @JsonNaming(SnakeCaseStrategy.class)
 public record AccountTransactionListResponse(

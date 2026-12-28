@@ -52,7 +52,7 @@ public class AssistantQueryService {
 
     /**
      * INT-TR-04. 밀린 회차와 오늘부터 days일 안에 갚을 회차를 계약마다 하나로 줄인다. 잔액을 못 읽으면 503이다.
-     * TODO(결정필요): days의 뜻과 계약당 한 줄은 명세에 없어 이렇게 읽었다.
+     * TODO(결정필요): 계약당 한 줄은 명세에 없어 이렇게 읽었다.
      */
     public RepaymentOutlookResponse getRepaymentOutlook(long userId, int days) {
         LocalDate today = LocalDate.now(KST);

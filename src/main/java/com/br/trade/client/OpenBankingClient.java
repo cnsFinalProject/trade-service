@@ -165,24 +165,25 @@ public class OpenBankingClient {
     }
 
     /**
-     * F-TR-18 거래내역조회 한 쪽(25건, 최근 것부터). from · to는 한국 날짜이고 둘 다 포함한다.
+     * INT-OB-08 거래내역조회 한 쪽(25건, 최근 것부터). from · to는 한국 날짜이고 둘 다 포함한다.
      * cursor는 앞쪽 응답의 beforInquiryTraceInfo이고, 첫 쪽이면 null이다. 은행 점검이면 503이다.
-     * TODO(결정필요): API 명세에 이 호출의 INT-OB 번호가 아직 없다.
+     * 첫 쪽에서는 befor_inquiry_trace_info를 빈 값으로도 보내지 않는다(금결원 규칙).
      */
     public AccountTransactionListResponse getTransactions(
             String bankTranId, String fintechUseNum, LocalDate from, LocalDate to, String cursor) {
-        AccountTransactionListResponse response = call("거래내역조회", restClient.get()
+        AccountTransactionListResponse response = call("INT-OB-08", restClient.get()
                 .uri("/v2.0/account/transaction_list/fin_num?bank_tran_id={bankTranId}&fintech_use_num={fintechUseNum}"
                                 + "&inquiry_type=A&inquiry_base=D&from_date={from}&to_date={to}&sort_order=D"
-                                + "&tran_dtime={tranDtime}&befor_inquiry_trace_info={cursor}",
+                                + "&tran_dtime={tranDtime}"
+                                + (cursor == null ? "" : "&befor_inquiry_trace_info={cursor}"),
                         bankTranId, fintechUseNum, from.format(TRAN_DATE), to.format(TRAN_DATE),
-                        Instant.now().atZone(KST).format(TRAN_DTIME), cursor == null ? "" : cursor),
+                        Instant.now().atZone(KST).format(TRAN_DTIME), cursor),
                 AccountTransactionListResponse.class);
         if (RSP_BANK_ERROR.equals(response.rspCode()) && !StringUtils.hasText(response.bankRspCode())) {
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
         if (!RSP_OK.equals(response.rspCode()) || !BANK_RSP_OK.equals(response.bankRspCode())) {
-            log.error("오픈뱅킹 거절 거래내역조회 bank_tran_id={} rsp_code={} bank_rsp_code={}",
+            log.error("오픈뱅킹 거절 INT-OB-08 bank_tran_id={} rsp_code={} bank_rsp_code={}",
                     bankTranId, response.rspCode(), response.bankRspCode());
             throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
         }
