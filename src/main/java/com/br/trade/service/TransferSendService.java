@@ -49,8 +49,9 @@ public class TransferSendService {
                     transfer.getReceiverName());
             case DEPOSIT -> openBankingClient.deposit(step.getBankTranId(), step.getRequestedAt(), transfer.getId(),
                     step.getFintechUseNum(), step.getAmount(), transfer.getSenderId(), transfer.getSenderName());
-            // TODO(3.6.6): 반환 보내기
-            case RETURN -> throw new IllegalStateException("반환 단계 보내기는 아직 만들지 않았습니다.");
+            case RETURN -> openBankingClient.returnToSender(step.getBankTranId(), step.getRequestedAt(),
+                    transfer.getId(), step.getFintechUseNum(), step.getAmount(), transfer.getSenderId(),
+                    transfer.getSenderName());
         };
     }
 }

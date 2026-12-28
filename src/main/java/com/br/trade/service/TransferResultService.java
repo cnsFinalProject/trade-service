@@ -63,8 +63,10 @@ public class TransferResultService {
         return switch (step.getType()) {
             case WITHDRAW -> afterWithdraw(transfer, result);
             case DEPOSIT -> afterDeposit(transfer, result);
-            // TODO(3.6.6): 반환 결과 저장
-            case RETURN -> throw new IllegalStateException("반환 단계의 결과 저장은 아직 만들지 않았습니다.");
+            case RETURN -> {
+                afterReturn(transfer, result);
+                yield Optional.empty();
+            }
         };
     }
 
@@ -72,7 +74,7 @@ public class TransferResultService {
         return switch (result.outcome()) {
             case SUCCEEDED -> {
                 changeStatus(transfer, TransferStatus.REQUESTED);
-                yield Optional.of(saveDeposit(transfer));
+                yield Optional.of(saveStep(transfer, TransferStepType.DEPOSIT, transfer.getReceiverFintechUseNum()));
             }
             case REJECTED, MAINTENANCE, NOT_RECEIVED -> {
                 fail(transfer, withdrawFailureCode(result));
@@ -90,9 +92,10 @@ public class TransferResultService {
             case SUCCEEDED -> complete(transfer, result.completedAt());
             case REJECTED -> {
                 changeStatus(transfer, TransferStatus.REQUESTED);
-                // TODO(3.6.6): 같은 트랜잭션에서 반환 단계를 저장한다. 반환 줄이 없는 거절 입금은 다시 보낼 입금으로 읽힌다
-                log.error("입금이 거절됨. 돈은 약정계좌에 있음 transferId={} contractId={} bank_rsp_code={}",
+                log.warn("입금이 거절돼 보낸 사람에게 반환함 transferId={} contractId={} bank_rsp_code={}",
                         transfer.getId(), transfer.getContractId(), result.bankRspCode());
+                // 입금 거절과 함께 저장한다. 반환 줄이 없는 거절 입금은 다시 보낼 입금으로 읽힌다(3.5.9)
+                return Optional.of(saveStep(transfer, TransferStepType.RETURN, transfer.getSenderFintechUseNum()));
             }
             case MAINTENANCE, NOT_RECEIVED -> {
                 // 다시 보내기는 3.5.9 · 3.6.8
@@ -105,13 +108,32 @@ public class TransferResultService {
         return Optional.empty();
     }
 
-    private TransferStep saveDeposit(Transfer transfer) {
+    /** 반환은 자동으로 다시 하지 않는다. 다시 보낼지는 거절이면 운영자(3.6.7), 안 들어갔으면 1분 작업(3.5.9 · 3.6.8)이 정한다. */
+    private void afterReturn(Transfer transfer, TransferResult result) {
+        switch (result.outcome()) {
+            case SUCCEEDED -> fail(transfer, TransferFailureCode.DEPOSIT_REJECTED_RETURNED);
+            case REJECTED -> {
+                changeStatus(transfer, TransferStatus.RETURN_HELD);
+                log.error("반환이 거절돼 보류함. 돈은 약정계좌에 있음 transferId={} contractId={} bank_rsp_code={}",
+                        transfer.getId(), transfer.getContractId(), result.bankRspCode());
+            }
+            case MAINTENANCE, NOT_RECEIVED -> {
+                changeStatus(transfer, TransferStatus.REQUESTED);
+                log.warn("반환이 은행에 들어가지 않음. 돈은 약정계좌에 있음 transferId={} contractId={} {}",
+                        transfer.getId(), transfer.getContractId(), result.outcome());
+            }
+            case UNKNOWN -> changeStatus(transfer, TransferStatus.UNKNOWN);
+        }
+    }
+
+    /** P1: 이어서 보낼 단계를 은행을 부르기 전에 저장한다. */
+    private TransferStep saveStep(Transfer transfer, TransferStepType type, String fintechUseNum) {
         return stepRepository.save(TransferStep.builder()
                 .transferId(transfer.getId())
-                .type(TransferStepType.DEPOSIT)
+                .type(type)
                 .seq(1)
                 .bankTranId(bankTranIdGenerator.next())
-                .fintechUseNum(transfer.getReceiverFintechUseNum())
+                .fintechUseNum(fintechUseNum)
                 .amount(transfer.getAmount())
                 // DB 칸이 밀리초까지라 돌려주는 값도 저장된 값과 같게 맞춘다
                 .requestedAt(Instant.now().truncatedTo(ChronoUnit.MILLIS))
@@ -140,7 +162,7 @@ public class TransferResultService {
                 transfer.getRequestNo(), transfer.getId(), transfer.getContractId(), depositedAt));
     }
 
-    /** 돈이 빠지지 않은 것이 확실할 때만 부른다. */
+    /** 돈이 빠지지 않았거나 보낸 사람에게 돌아간 것이 확실할 때만 부른다. */
     private void fail(Transfer transfer, TransferFailureCode failureCode) {
         settle(transfer, TransferStatus.FAILED, failureCode, null);
         publish(transfer, TransferResultEvent.failed(
