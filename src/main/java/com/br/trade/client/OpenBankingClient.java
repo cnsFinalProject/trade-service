@@ -7,6 +7,7 @@ import com.br.trade.config.OpenBankingProperties;
 import com.br.trade.dto.openbanking.AccountBalanceResponse;
 import com.br.trade.dto.openbanking.AccountLinkRequest;
 import com.br.trade.dto.openbanking.AccountLinkResponse;
+import com.br.trade.dto.openbanking.AccountTransactionListResponse;
 import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
 import com.br.trade.dto.openbanking.TransferDepositRequest;
@@ -19,6 +20,7 @@ import com.br.trade.dto.openbanking.UserLookupRequest;
 import com.br.trade.dto.openbanking.UserLookupResponse;
 import com.br.trade.entity.TransferStepType;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -160,6 +162,31 @@ public class OpenBankingClient {
             log.warn("오픈뱅킹 응답 오류 INT-OB-07 출금 가능 금액을 읽을 수 없음 bank_tran_id={}", bankTranId);
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
+    }
+
+    /**
+     * F-TR-18 거래내역조회 한 쪽(25건, 최근 것부터). from · to는 한국 날짜이고 둘 다 포함한다.
+     * cursor는 앞쪽 응답의 beforInquiryTraceInfo이고, 첫 쪽이면 null이다. 은행 점검이면 503이다.
+     * TODO(결정필요): API 명세에 이 호출의 INT-OB 번호가 아직 없다.
+     */
+    public AccountTransactionListResponse getTransactions(
+            String bankTranId, String fintechUseNum, LocalDate from, LocalDate to, String cursor) {
+        AccountTransactionListResponse response = call("거래내역조회", restClient.get()
+                .uri("/v2.0/account/transaction_list/fin_num?bank_tran_id={bankTranId}&fintech_use_num={fintechUseNum}"
+                                + "&inquiry_type=A&inquiry_base=D&from_date={from}&to_date={to}&sort_order=D"
+                                + "&tran_dtime={tranDtime}&befor_inquiry_trace_info={cursor}",
+                        bankTranId, fintechUseNum, from.format(TRAN_DATE), to.format(TRAN_DATE),
+                        Instant.now().atZone(KST).format(TRAN_DTIME), cursor == null ? "" : cursor),
+                AccountTransactionListResponse.class);
+        if (RSP_BANK_ERROR.equals(response.rspCode()) && !StringUtils.hasText(response.bankRspCode())) {
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+        }
+        if (!RSP_OK.equals(response.rspCode()) || !BANK_RSP_OK.equals(response.bankRspCode())) {
+            log.error("오픈뱅킹 거절 거래내역조회 bank_tran_id={} rsp_code={} bank_rsp_code={}",
+                    bankTranId, response.rspCode(), response.bankRspCode());
+            throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
+        }
+        return response;
     }
 
     /**
