@@ -7,6 +7,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.br.common.event.EventPublisher;
 import com.br.common.event.ProcessedEvents;
@@ -39,10 +41,13 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mariadb.MariaDBContainer;
@@ -141,6 +146,26 @@ class TransferSendServiceTest {
         assertThat(state()).containsExactly(transfer, step);
         assertThat(eventCount()).isEqualTo(events);
         assertThat(installmentRepository.count()).isZero();
+        verifySent(1, 0);
+    }
+
+    @Test
+    void 출금_성공_응답의_거래번호가_다르면_모름이고_입금을_보내지_않는다() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer.bindTo(builder).build()
+                .expect(requestTo("http://localhost:9999/v2.0/transfer/withdraw/fin_num"))
+                .andRespond(withSuccess("""
+                        {"api_tran_dtm":"20261229003001456","rsp_code":"A0000","bank_rsp_code":"000",
+                         "bank_tran_id":"M202612345U999999999"}""", MediaType.APPLICATION_JSON));
+        OpenBankingClient realClient = new OpenBankingClient(builder,
+                new OpenBankingProperties(null, "http://localhost:9999", "fake-test-key-0000", null, null));
+        when(openBankingClient.withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
+                .thenAnswer(call -> call.getMethod().invoke(realClient, call.getArguments()));
+
+        sendService.send(accept());
+
+        assertThat(state()).containsExactly("송금 UNKNOWN null", "WITHDRAW UNKNOWN");
+        assertThat(eventCount()).isZero();
         verifySent(1, 0);
     }
 

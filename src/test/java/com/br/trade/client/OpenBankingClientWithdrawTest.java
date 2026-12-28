@@ -144,12 +144,32 @@ class OpenBankingClientWithdrawTest {
 
     @Test
     void 거절_응답은_예외가_아니라_받은_코드로_돌려준다() {
-        answer(200, "{\"rsp_code\":\"A0002\",\"bank_rsp_code\":\"422\"}");
+        answer(200, "{\"rsp_code\":\"A0002\",\"bank_tran_id\":\"" + BANK_TRAN_ID + "\",\"bank_rsp_code\":\"422\"}");
 
         TransferAnswer answer = withdraw(RECEIVER_NAME);
 
         assertThat(answer).isEqualTo(new TransferAnswer(TransferDelivery.RECEIVED, "A0002", "422", null));
         assertThat(classifier.classify(TransferStepType.WITHDRAW, answer).outcome()).isEqualTo(TransferOutcome.REJECTED);
+    }
+
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {
+            "A0000, 000, `,\"bank_tran_id\":\"M202612345U000000002\"`",
+            "A0000, 000, ``",
+            "A0000, 000, `,\"bank_tran_id\":null`",
+            "A0002, 422, `,\"bank_tran_id\":\"M202612345U000000002\"`",
+            "A0002, 422, ``",
+            "A0002, 422, `,\"bank_tran_id\":null`",
+            "A0002, 113, `,\"bank_tran_id\":\"M202612345U000000002\"`",
+            "A0002, 113, ``",
+            "A0002, 113, `,\"bank_tran_id\":null`"})
+    void 응답의_거래번호가_보낸_번호와_다르거나_없으면_성공_거절_점검_모두_모름이다(
+            String rspCode, String bankRspCode, String bankTranId, CapturedOutput output) {
+        answer(200, "{\"rsp_code\":\"" + rspCode + "\",\"bank_rsp_code\":\"" + bankRspCode + "\"" + bankTranId + "}");
+
+        assertUnknown(withdraw(RECEIVER_NAME), TransferDelivery.NO_RESPONSE);
+        assertThat(received).hasSize(1);
+        assertThat(output).containsPattern("WARN.*보낸 1건과 맞지 않음 bank_tran_id=" + BANK_TRAN_ID);
     }
 
     @Test
