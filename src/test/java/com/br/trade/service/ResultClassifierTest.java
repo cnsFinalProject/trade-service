@@ -65,7 +65,7 @@ class ResultClassifierTest {
             "A9999, 999, UNKNOWN",
             "null, null, UNKNOWN"})
     void 응답_코드를_다섯_가지로_나누고_성공이_아니면_완료_시각이_없다(String rspCode, String bankRspCode, TransferOutcome expected) {
-        assertThat(classify(rspCode, bankRspCode, API_TRAN_DTM)).isEqualTo(new TransferResult(expected, null));
+        assertThat(classify(rspCode, bankRspCode, API_TRAN_DTM)).isEqualTo(result(expected, bankRspCode));
     }
 
     @ParameterizedTest
@@ -96,9 +96,9 @@ class ResultClassifierTest {
             String rspCode, String bankRspCode, TransferOutcome withdraw, TransferOutcome depositOrReturn) {
         TransferAnswer answer = new TransferAnswer(TransferDelivery.RECEIVED, rspCode, bankRspCode, API_TRAN_DTM);
 
-        assertThat(classifier.classify(TransferStepType.WITHDRAW, answer)).isEqualTo(new TransferResult(withdraw, null));
-        assertThat(classifier.classify(TransferStepType.DEPOSIT, answer)).isEqualTo(new TransferResult(depositOrReturn, null));
-        assertThat(classifier.classify(TransferStepType.RETURN, answer)).isEqualTo(new TransferResult(depositOrReturn, null));
+        assertThat(classifier.classify(TransferStepType.WITHDRAW, answer)).isEqualTo(result(withdraw, bankRspCode));
+        assertThat(classifier.classify(TransferStepType.DEPOSIT, answer)).isEqualTo(result(depositOrReturn, bankRspCode));
+        assertThat(classifier.classify(TransferStepType.RETURN, answer)).isEqualTo(result(depositOrReturn, bankRspCode));
     }
 
     @ParameterizedTest
@@ -153,9 +153,9 @@ class ResultClassifierTest {
             String rspCode, String bankRspCode, TransferOutcome withdraw, TransferOutcome depositOrReturn) {
         TransferAnswer answer = received(rspCode, bankRspCode, API_TRAN_DTM);
 
-        assertThat(classifier.classifyResult(TransferStepType.WITHDRAW, answer)).isEqualTo(new TransferResult(withdraw, null));
-        assertThat(classifier.classifyResult(TransferStepType.DEPOSIT, answer)).isEqualTo(new TransferResult(depositOrReturn, null));
-        assertThat(classifier.classifyResult(TransferStepType.RETURN, answer)).isEqualTo(new TransferResult(depositOrReturn, null));
+        assertThat(classifier.classifyResult(TransferStepType.WITHDRAW, answer)).isEqualTo(result(withdraw, bankRspCode));
+        assertThat(classifier.classifyResult(TransferStepType.DEPOSIT, answer)).isEqualTo(result(depositOrReturn, bankRspCode));
+        assertThat(classifier.classifyResult(TransferStepType.RETURN, answer)).isEqualTo(result(depositOrReturn, bankRspCode));
     }
 
     @ParameterizedTest(name = "{0} {1} + {2} → 첫 응답 {3}, 결과조회 {4}")
@@ -172,8 +172,14 @@ class ResultClassifierTest {
                                              TransferOutcome first, TransferOutcome inquired) {
         TransferAnswer answer = new TransferAnswer(delivery, rspCode, bankRspCode, null);
 
-        assertThat(classifier.classify(TransferStepType.DEPOSIT, answer)).isEqualTo(new TransferResult(first, null));
-        assertThat(classifier.classifyResult(TransferStepType.DEPOSIT, answer)).isEqualTo(new TransferResult(inquired, null));
+        assertThat(classifier.classify(TransferStepType.DEPOSIT, answer)).isEqualTo(result(first, bankRspCode));
+        assertThat(classifier.classifyResult(TransferStepType.DEPOSIT, answer)).isEqualTo(result(inquired, bankRspCode));
+    }
+
+    /** 거절이면 은행 코드가 함께 나온다. 은행 코드가 빈 거절(A0304)과 거절이 아닌 결과에는 없다. */
+    private static TransferResult result(TransferOutcome outcome, String bankRspCode) {
+        boolean hasCode = outcome == TransferOutcome.REJECTED && bankRspCode != null && !bankRspCode.isEmpty();
+        return new TransferResult(outcome, null, hasCode ? bankRspCode : null);
     }
 
     private static TransferAnswer received(String rspCode, String bankRspCode, String apiTranDtm) {

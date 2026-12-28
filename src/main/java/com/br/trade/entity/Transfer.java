@@ -17,8 +17,8 @@ import lombok.NoArgsConstructor;
 
 /**
  * tb_rmt_t · 송금. 두 사람의 이름 · 핀테크이용번호 · 일정은 버튼을 누른 때 값이고 고치지 않는다.
- * 상태는 {@link com.br.trade.repository.TransferRepository#changeStatus}로만 바꾼다(P4).
- * 실패 코드 · 완료 시각 · 확인 기록 칸은 쓰는 단계에서 넣는다. 그전에는 DB에 기본값으로 남는다.
+ * 상태는 {@link com.br.trade.repository.TransferRepository}의 changeStatus · settle로만 바꾼다(P4).
+ * 확인 기록 칸은 쓰는 단계에서 넣는다. 그전에는 DB에 기본값으로 남는다.
  */
 @Entity
 @Table(name = "tb_rmt_t")
@@ -72,7 +72,7 @@ public class Transfer extends BaseTimeEntity {
     @Column(name = "amt", nullable = false)
     private long amount;
 
-    // 받은 JSON 배열 그대로. MariaDB의 JSON은 longtext다
+    // 받은 일정(ScheduleItem 목록)을 JSON으로 바꾼 글자. MariaDB의 JSON은 longtext다
     @Column(name = "schdl_cn", columnDefinition = "longtext")
     private String schedule;
 
@@ -82,6 +82,15 @@ public class Transfer extends BaseTimeEntity {
 
     @Column(name = "dmnd_dt", nullable = false)
     private Instant requestedAt;
+
+    /** 실패 이유. FAILED여도 명세에 맞는 값이 없으면 비어 있다 */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "fail_cd", length = 50)
+    private TransferFailureCode failureCode;
+
+    /** 입금 단계의 완료 시각. SUCCEEDED일 때만 있다 */
+    @Column(name = "cmptn_dt")
+    private Instant completedAt;
 
     @Builder
     private Transfer(String requestNo, String idemKey, Long contractId, String contractNo, TransferKind kind,

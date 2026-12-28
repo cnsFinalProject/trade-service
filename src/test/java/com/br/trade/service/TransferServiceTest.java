@@ -4,16 +4,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 
+import com.br.common.event.EventPublisher;
+import com.br.common.event.ProcessedEvents;
 import com.br.trade.config.OpenBankingProperties;
+import com.br.trade.dto.transfer.ScheduleItem;
 import com.br.trade.dto.transfer.TransferDisburseRequest;
 import com.br.trade.dto.transfer.TransferDisburseRequest.Party;
 import com.br.trade.entity.Transfer;
+import com.br.trade.entity.TransferFailureCode;
 import com.br.trade.entity.TransferStatus;
 import com.br.trade.entity.TransferStep;
 import com.br.trade.entity.TransferStepStatus;
 import com.br.trade.entity.TransferStepType;
 import com.br.trade.repository.TransferRepository;
 import com.br.trade.repository.TransferStepRepository;
+import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
@@ -33,8 +39,10 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -57,7 +65,9 @@ import org.testcontainers.utility.DockerImageName;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnableConfigurationProperties(OpenBankingProperties.class)
-@Import({TransferService.class, BankTranIdGenerator.class})
+@Import({TransferService.class, BankTranIdGenerator.class, EventPublisher.class,
+        ProcessedEvents.class})
+@ImportAutoConfiguration(JacksonAutoConfiguration.class)
 @ExtendWith(OutputCaptureExtension.class)
 @Testcontainers
 class TransferServiceTest {
@@ -70,7 +80,9 @@ class TransferServiceTest {
     private static final String RECEIVER_FINTECH = "120202699999999999999902";
     private static final String OTHER_NAME = "가짜다름";
     private static final String OTHER_FINTECH = "120202699999999999999903";
-    private static final String SCHEDULE = "[{\"label\":\"1회차\", \"amount\":1000}]";
+    private static final LocalDate DUE_DATE = LocalDate.of(2027, 1, 31);
+    private static final List<ScheduleItem> SCHEDULE = List.of(item("1", DUE_DATE, 1000L));
+    private static final String SCHEDULE_JSON = "[{\"label\":\"1\",\"dueDate\":\"2027-01-31\",\"amount\":1000}]";
 
     @Container
     @ServiceConnection
@@ -93,6 +105,7 @@ class TransferServiceTest {
     void setUp() {
         stepRepository.deleteAllInBatch();
         transferRepository.deleteAllInBatch();
+        jdbcClient.sql("DELETE FROM tb_otbx_evt_t").update();
     }
 
     @AfterEach
@@ -108,7 +121,8 @@ class TransferServiceTest {
         assertThat(step.getBankTranId()).hasSize(20);
         Transfer transfer = onlyTransfer();
         assertThat(transfer.getStatus()).isEqualTo(TransferStatus.REQUESTED);
-        assertThat(transfer.getSchedule()).isEqualTo(SCHEDULE);
+        assertThat(transfer.getSchedule()).isEqualTo(SCHEDULE_JSON);
+        assertThat(events()).isEmpty();
         assertThat(transfer.getSenderName()).isEqualTo(SENDER_NAME);
         assertThat(transfer.getReceiverName()).isEqualTo(RECEIVER_NAME);
         assertThat(transfer.getSenderFintechUseNum()).isEqualTo(SENDER_FINTECH);
@@ -175,7 +189,7 @@ class TransferServiceTest {
                         sameKey("L-10", new Party(1, SENDER_FINTECH, OTHER_NAME), receiver, SCHEDULE)),
                 Arguments.of("받는 사람 name",
                         sameKey("L-10", sender, new Party(2, RECEIVER_FINTECH, OTHER_NAME), SCHEDULE)),
-                Arguments.of("schedule", sameKey("L-10", sender, receiver, "[{\"label\":\"1회차\", \"amount\":999}]")));
+                Arguments.of("schedule", sameKey("L-10", sender, receiver, List.of(item("1", DUE_DATE.plusDays(1), 1000L)))));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -194,7 +208,7 @@ class TransferServiceTest {
         assertThat(first.getReceiverName()).isEqualTo(RECEIVER_NAME);
         assertThat(first.getSenderFintechUseNum()).isEqualTo(SENDER_FINTECH);
         assertThat(first.getReceiverFintechUseNum()).isEqualTo(RECEIVER_FINTECH);
-        assertThat(first.getSchedule()).isEqualTo(SCHEDULE);
+        assertThat(first.getSchedule()).isEqualTo(SCHEDULE_JSON);
         assertThat(output.getAll())
                 .containsPattern("ERROR .*TransferService .*transferId=" + first.getId() + " contractId=10")
                 .doesNotContain(OTHER_NAME, OTHER_FINTECH);
@@ -297,19 +311,131 @@ class TransferServiceTest {
     }
 
     @Test
+    void 여러_회차면_받은_순서와_값_그대로_저장된다() {
+        accept(withSchedule("T-1", KEY_1, 1000, List.of(
+                item("1", DUE_DATE, 1L), item("2-1", DUE_DATE.plusDays(1), 299L), item("10", DUE_DATE.plusYears(1), 700L))));
+
+        assertThat(onlyTransfer().getSchedule()).isEqualTo("[{\"label\":\"1\",\"dueDate\":\"2027-01-31\",\"amount\":1},"
+                + "{\"label\":\"2-1\",\"dueDate\":\"2027-02-01\",\"amount\":299},"
+                + "{\"label\":\"10\",\"dueDate\":\"2028-01-31\",\"amount\":700}]");
+    }
+
+    static List<Arguments> 잘못된_일정() {
+        return List.of(
+                Arguments.of("일정이 null", null),
+                Arguments.of("빈 목록", List.of()),
+                Arguments.of("줄이 null", Arrays.asList(item("1", DUE_DATE, 1000L), null)),
+                Arguments.of("label 없음", List.of(item(null, DUE_DATE, 1000L))),
+                Arguments.of("label 빈 글자", List.of(item("", DUE_DATE, 1000L))),
+                Arguments.of("label 모양", List.of(item("1회차", DUE_DATE, 1000L))),
+                Arguments.of("label 0", List.of(item("0", DUE_DATE, 1000L))),
+                Arguments.of("label 끝 구분자", List.of(item("1-", DUE_DATE, 1000L))),
+                Arguments.of("label 끝 줄바꿈", List.of(item("1\n", DUE_DATE, 1000L))),
+                Arguments.of("label 21자", List.of(item("1".repeat(21), DUE_DATE, 1000L))),
+                Arguments.of("label 겹침", List.of(item("1", DUE_DATE, 500L), item("1", DUE_DATE.plusDays(1), 500L))),
+                Arguments.of("dueDate 없음", List.of(item("1", null, 1000L))),
+                Arguments.of("dueDate 같은 날", List.of(item("1", DUE_DATE, 500L), item("2", DUE_DATE, 500L))),
+                Arguments.of("dueDate 거꾸로", List.of(item("1", DUE_DATE, 500L), item("2", DUE_DATE.minusDays(1), 500L))),
+                Arguments.of("dueDate 10000년", List.of(item("1", LocalDate.of(10000, 1, 1), 1000L))),
+                Arguments.of("amount 없음", List.of(item("1", DUE_DATE, null))),
+                Arguments.of("amount 0", List.of(item("1", DUE_DATE, 1000L), item("2", DUE_DATE.plusDays(1), 0L))),
+                Arguments.of("amount 음수", List.of(item("1", DUE_DATE, 1001L), item("2", DUE_DATE.plusDays(1), -1L))),
+                Arguments.of("합이 1원 모자람", List.of(item("1", DUE_DATE, 999L))),
+                Arguments.of("합이 1원 넘음", List.of(item("1", DUE_DATE, 1001L))),
+                // long으로 그냥 더하면 넘쳐서 1000이 된다
+                Arguments.of("합이 long을 넘음", List.of(item("1", DUE_DATE, Long.MAX_VALUE),
+                        item("2", DUE_DATE.plusDays(1), Long.MAX_VALUE), item("3", DUE_DATE.plusDays(2), 1002L))));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("잘못된_일정")
+    void 일정이_잘못되면_송금을_만들지_않고_실패를_알리고_ERROR가_남는다(
+            String reason, List<ScheduleItem> schedule, CapturedOutput output) {
+        assertThat(transferService.acceptDisbursement(withSchedule("T-1", KEY_1, 1000, schedule))).isEmpty();
+
+        assertThat(transferRepository.count()).isZero();
+        assertThat(stepRepository.count()).isZero();
+        assertThat(events()).containsExactly("transfer-result 10 {\"requestNo\":\"T-1\",\"transferId\":null,"
+                + "\"contractId\":10,\"result\":\"FAILED\",\"failureCode\":null,\"depositedAt\":null}");
+        assertThat(output.getAll()).containsPattern("ERROR .*TransferService .*contractId=10");
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0, -1000})
+    void 송금_금액이_1보다_작으면_일정_오류로_실패를_알린다(long amount) {
+        assertThat(transferService.acceptDisbursement(
+                withSchedule("T-1", KEY_1, amount, List.of(item("1", DUE_DATE, 1000L))))).isEmpty();
+
+        assertThat(transferRepository.count()).isZero();
+        assertThat(events()).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TransferStatus.class, names = "FAILED", mode = EnumSource.Mode.EXCLUDE)
+    void 진행_중인_송금이_있으면_일정이_틀린_다른_요청이_와도_실패를_알리지_않는다(TransferStatus before) {
+        accept(request("T-1", KEY_1, 10, 1000));
+        moveOnlyTransferTo(before);
+
+        assertThat(transferService.acceptDisbursement(withSchedule("T-2", KEY_2, 1000, List.of()))).isEmpty();
+        assertThat(transferService.acceptDisbursement(withSchedule("T-1", KEY_1, 1000, null))).isEmpty();
+
+        assertOneEach();
+        assertThat(onlyTransfer().getStatus()).isEqualTo(before);
+    }
+
+    @Test
+    void 두_사람의_계좌가_같으면_실패로_저장하고_알리고_단계를_만들지_않는다() {
+        TransferDisburseRequest sameAccount = new TransferDisburseRequest("T-1", KEY_1, 10, "L-10", 1000,
+                new Party(1, SENDER_FINTECH, SENDER_NAME), new Party(2, SENDER_FINTECH, RECEIVER_NAME), SCHEDULE);
+
+        assertThat(transferService.acceptDisbursement(sameAccount)).isEmpty();
+
+        Transfer transfer = onlyTransfer();
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.FAILED);
+        assertThat(transfer.getFailureCode()).isEqualTo(TransferFailureCode.SAME_ACCOUNT);
+        assertThat(transfer.getCompletedAt()).isNull();
+        assertThat(stepRepository.count()).isZero();
+        String event = "transfer-result 10 {\"requestNo\":\"T-1\",\"transferId\":" + transfer.getId()
+                + ",\"contractId\":10,\"result\":\"FAILED\",\"failureCode\":\"SAME_ACCOUNT\",\"depositedAt\":null}";
+        assertThat(events()).containsExactly(event);
+
+        // 같은 요청이 또 와도 다시 알리지 않는다
+        assertThat(transferService.acceptDisbursement(sameAccount)).isEmpty();
+        assertThat(events()).containsExactly(event);
+    }
+
+    @Test
     void 접수_값의_toString에_이름과_핀테크이용번호가_없다() {
         assertThat(request("T-1", KEY_1, 10, 1000).toString())
                 .contains("T-1", "userId=1", "userId=2")
                 .doesNotContain(SENDER_NAME, RECEIVER_NAME, SENDER_FINTECH, RECEIVER_FINTECH);
     }
 
-    private static TransferDisburseRequest sameKey(String contractNo, Party sender, Party receiver, String schedule) {
+    private static TransferDisburseRequest sameKey(String contractNo, Party sender, Party receiver,
+                                                   List<ScheduleItem> schedule) {
         return new TransferDisburseRequest("T-1", KEY_1, 10, contractNo, 1000, sender, receiver, schedule);
     }
 
     private static TransferDisburseRequest request(String requestNo, String idemKey, long contractId, long amount) {
         return new TransferDisburseRequest(requestNo, idemKey, contractId, "L-" + contractId, amount,
-                new Party(1, SENDER_FINTECH, SENDER_NAME), new Party(2, RECEIVER_FINTECH, RECEIVER_NAME), SCHEDULE);
+                new Party(1, SENDER_FINTECH, SENDER_NAME), new Party(2, RECEIVER_FINTECH, RECEIVER_NAME),
+                List.of(item("1", DUE_DATE, amount)));
+    }
+
+    private static TransferDisburseRequest withSchedule(String requestNo, String idemKey, long amount,
+                                                        List<ScheduleItem> schedule) {
+        return new TransferDisburseRequest(requestNo, idemKey, 10, "L-10", amount,
+                new Party(1, SENDER_FINTECH, SENDER_NAME), new Party(2, RECEIVER_FINTECH, RECEIVER_NAME), schedule);
+    }
+
+    private static ScheduleItem item(String label, LocalDate dueDate, Long amount) {
+        return new ScheduleItem(label, dueDate, amount);
+    }
+
+    /** 아웃박스에 쌓인 이벤트. 토픽 · 키 · 본문을 이어 붙인다. */
+    private List<String> events() {
+        return jdbcClient.sql("SELECT CONCAT(evt_type_cd, ' ', aggr_sn, ' ', telgm_cn) FROM tb_otbx_evt_t ORDER BY sn")
+                .query(String.class).list();
     }
 
     private TransferStep accept(TransferDisburseRequest request) {
@@ -322,7 +448,9 @@ class TransferServiceTest {
         return transfers.getFirst();
     }
 
+    /** 송금 · 단계가 1줄씩이고 EVT-03은 나가지 않았다. */
     private void assertOneEach() {
+        assertThat(events()).isEmpty();
         assertThat(transferRepository.count()).isEqualTo(1);
         assertThat(stepRepository.count()).isEqualTo(1);
     }

@@ -1,6 +1,8 @@
 package com.br.trade.dto.transfer;
 
-/** 대여 송금 접수 값. 값은 송금 버튼을 누른 때의 것이다. schedule은 받은 JSON 배열 그대로다. */
+import java.util.List;
+
+/** 대여 송금 접수 값. 값은 송금 버튼을 누른 때의 것이다. schedule은 아직 검사하지 않은 값이다. */
 public record TransferDisburseRequest(
         String requestNo,
         String idemKey,
@@ -9,7 +11,7 @@ public record TransferDisburseRequest(
         long amount,
         Party sender,
         Party receiver,
-        String schedule
+        List<ScheduleItem> schedule
 ) {
 
     public record Party(long userId, String fintechUseNum, String name) {

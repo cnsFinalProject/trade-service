@@ -212,8 +212,7 @@ public class OpenBankingClient {
                 "TR");
         TransferAnswer answer = transfer("이체", bankTranId, restClient.post()
                 .uri("/v2.0/transfer/withdraw/fin_num")
-                .body(request), TransferWithdrawResponse.class, body ->
-                new TransferAnswer(TransferDelivery.RECEIVED, body.rspCode(), body.bankRspCode(), body.apiTranDtm()));
+                .body(request), TransferWithdrawResponse.class, body -> withdrawAnswer(bankTranId, body));
         log.info("오픈뱅킹 이체 INT-OB-01 bank_tran_id={} {} rsp_code={} bank_rsp_code={}",
                 bankTranId, answer.delivery(), answer.rspCode(), answer.bankRspCode());
         return answer;
@@ -279,6 +278,15 @@ public class OpenBankingClient {
         log.info("오픈뱅킹 결과조회 INT-OB-03 bank_tran_id={} {} rsp_code={} bank_rsp_code={}",
                 bankTranId, answer.delivery(), answer.rspCode(), answer.bankRspCode());
         return answer;
+    }
+
+    /** 보낸 거래번호의 답이 아니면 성공이든 거절이든 코드를 믿을 수 없어 모름으로 둔다(P2). */
+    private static TransferAnswer withdrawAnswer(String bankTranId, TransferWithdrawResponse body) {
+        if (!bankTranId.equals(body.bankTranId())) {
+            log.warn("오픈뱅킹 이체 응답이 보낸 1건과 맞지 않음 bank_tran_id={}", bankTranId);
+            return TransferAnswer.without(TransferDelivery.NO_RESPONSE);
+        }
+        return new TransferAnswer(TransferDelivery.RECEIVED, body.rspCode(), body.bankRspCode(), body.apiTranDtm());
     }
 
     /** 보낸 1건의 답이 아니면 코드를 믿을 수 없어 모름으로 둔다(P2). */
