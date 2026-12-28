@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -135,6 +136,39 @@ class DisburseRequestedListenerTest {
     }
 
     @Test
+    void 입금이_거절되면_보낸_사람에게_반환하고_실패를_한_번_알린다() {
+        // when(...)으로 다시 걸면 setUp의 가짜 응답이 한 번 실행된다
+        doAnswer(call -> answer("입금", call, "A0002", "423"))
+                .when(openBankingClient).deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any());
+        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any()))
+                .thenAnswer(call -> succeed("반환", call));
+        String eventId = newId();
+        String body = event("T-" + contractId, newId(), ONE_ROW);
+
+        send(eventId, body);
+        send(eventId, body); // 같은 이벤트
+        send(newId(), body); // 다른 이벤트, 같은 멱등 키
+        waitUntilAllHandled();
+
+        // 은행을 부를 때 트랜잭션이 없고, 그 단계는 다른 연결에서 보인다(이미 커밋됨)
+        assertThat(bankCalls).containsExactly("출금 트랜잭션=false REQUESTED", "입금 트랜잭션=false REQUESTED",
+                "반환 트랜잭션=false REQUESTED");
+        assertThat(steps()).containsExactly(
+                "WITHDRAW 1 SUCCEEDED 1000", "DEPOSIT 1 REJECTED 1000", "RETURN 1 SUCCEEDED 1000");
+        long transferId = jdbcClient.sql("""
+                SELECT sn FROM tb_rmt_t WHERE ctrt_sn = ? AND stts_cd = 'FAILED'
+                   AND fail_cd = 'DEPOSIT_REJECTED_RETURNED' AND cmptn_dt IS NULL""")
+                .param(contractId).query(Long.class).single();
+        assertThat(jdbcClient.sql("SELECT COUNT(*) FROM tb_rpmt_inst_d WHERE ctrt_sn = ?").param(contractId)
+                .query(Long.class).single()).isZero();
+        assertThat(events(contractId)).containsExactly("{\"requestNo\":\"T-" + contractId + "\",\"transferId\":" + transferId
+                + ",\"contractId\":" + contractId + ",\"result\":\"FAILED\","
+                + "\"failureCode\":\"DEPOSIT_REJECTED_RETURNED\",\"depositedAt\":null}");
+        verify(openBankingClient).returnToSender(any(), any(), eq(transferId), eq(LENDER_FINTECH),
+                eq(1000L), eq(1L), eq(LENDER_NAME));
+    }
+
+    @Test
     void 같은_송금이_여러_모양으로_또_와도_은행은_한_번씩만_부르고_다시_알리지_않는다() {
         String eventId = newId();
         String idemKey = newId();
@@ -203,13 +237,17 @@ class DisburseRequestedListenerTest {
     }
 
     private TransferAnswer succeed(String name, InvocationOnMock call) {
+        return answer(name, call, "A0000", "000");
+    }
+
+    private TransferAnswer answer(String name, InvocationOnMock call, String rspCode, String bankRspCode) {
         // 단계를 다른 연결로 읽는다. 거래번호와 요청 시각이 저장된 값과 같아야 찾아진다
         String status = stepRepository.findAll().stream()
                 .filter(step -> step.getBankTranId().equals(call.getArgument(0))
                         && step.getRequestedAt().equals(call.getArgument(1)))
                 .map(step -> step.getStatus().name()).findFirst().orElse("없음");
         bankCalls.add(name + " 트랜잭션=" + TransactionSynchronizationManager.isActualTransactionActive() + " " + status);
-        return new TransferAnswer(TransferDelivery.RECEIVED, "A0000", "000", "20261229003001456");
+        return new TransferAnswer(TransferDelivery.RECEIVED, rspCode, bankRspCode, "20261229003001456");
     }
 
     /** 뒤에 표시용 이벤트를 하나 더 보내고, 그것이 처리될 때까지 기다린다. 파티션이 1개라 앞의 것은 모두 끝나 있다. */

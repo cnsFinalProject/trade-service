@@ -21,11 +21,13 @@ import com.br.trade.dto.transfer.ScheduleItem;
 import com.br.trade.dto.transfer.TransferDisburseRequest;
 import com.br.trade.dto.transfer.TransferDisburseRequest.Party;
 import com.br.trade.entity.TransferStep;
+import com.br.trade.entity.TransferStepType;
 import com.br.trade.repository.InstallmentRepository;
 import com.br.trade.repository.TransferRepository;
 import com.br.trade.repository.TransferStepRepository;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -72,6 +74,7 @@ class TransferSendServiceTest {
     private static final String SENDER_FINTECH = "120202699999999999999901";
     private static final String RECEIVER_FINTECH = "120202699999999999999902";
     private static final TransferAnswer SUCCESS = received("A0000", "000");
+    private static final TransferAnswer REJECTED = received("A0002", "423");
 
     @Container
     @ServiceConnection
@@ -176,13 +179,11 @@ class TransferSendServiceTest {
 
     @ParameterizedTest(name = "{0} {1} + {2} → {3}, {4}")
     @CsvSource(nullValues = "null", value = {
-            "RECEIVED, A0002, 423, 송금 REQUESTED null, DEPOSIT REJECTED",
-            "RECEIVED, A0304, '', 송금 REQUESTED null, DEPOSIT REJECTED",
             "RECEIVED, A0002, 143, 송금 REQUESTED null, DEPOSIT REJECTED",
             "NOT_SENT, null, null, 송금 REQUESTED null, DEPOSIT REJECTED",
             "RECEIVED, A0007, '', 송금 UNKNOWN null, DEPOSIT UNKNOWN",
             "NO_RESPONSE, null, null, 송금 UNKNOWN null, DEPOSIT UNKNOWN"})
-    void 입금이_성공하지_않으면_다시_보내지_않고_회차와_알림이_없다(TransferDelivery delivery, String rspCode,
+    void 입금이_안_들어갔거나_모르면_다시_보내지도_반환하지도_않고_회차와_알림이_없다(TransferDelivery delivery, String rspCode,
                                                  String bankRspCode, String transfer, String step) {
         withdrawAnswers(SUCCESS);
         depositAnswers(new TransferAnswer(delivery, rspCode, bankRspCode, null));
@@ -193,6 +194,91 @@ class TransferSendServiceTest {
         assertThat(eventCount()).isZero();
         assertThat(installmentRepository.count()).isZero();
         verifySent(1, 1);
+    }
+
+    @ParameterizedTest(name = "{0} + {1}")
+    @CsvSource({"A0002, 404", "A0002, 410", "A0002, 422", "A0002, 423", "A0304, ''"})
+    void 입금이_거절되면_보낸_사람_계좌로_한_번_반환한다(String rspCode, String bankRspCode) {
+        withdrawAnswers(SUCCESS);
+        depositAnswers(received(rspCode, bankRspCode));
+        returnAnswers(SUCCESS);
+        TransferStep withdraw = accept();
+
+        sendService.send(withdraw);
+
+        assertThat(state()).containsExactly("송금 FAILED DEPOSIT_REJECTED_RETURNED",
+                "WITHDRAW SUCCEEDED", "DEPOSIT REJECTED", "RETURN SUCCEEDED");
+        TransferStep returned = stepRepository.findAll().stream()
+                .filter(step -> step.getType() == TransferStepType.RETURN).findFirst().orElseThrow();
+        verify(openBankingClient).returnToSender(returned.getBankTranId(), returned.getRequestedAt(),
+                withdraw.getTransferId(), SENDER_FINTECH, 1000, 1, SENDER_NAME);
+        verifySent(1, 1, 1);
+        assertThat(eventCount()).isEqualTo(1);
+        assertThat(installmentRepository.count()).isZero();
+    }
+
+    @ParameterizedTest(name = "{0} {1} + {2} → {3}, {4}")
+    @CsvSource(nullValues = "null", value = {
+            "RECEIVED, A0002, 423, 송금 RETURN_HELD null, RETURN REJECTED",
+            "RECEIVED, A0304, '', 송금 RETURN_HELD null, RETURN REJECTED",
+            "RECEIVED, A0002, 143, 송금 REQUESTED null, RETURN REJECTED",
+            "NOT_SENT, null, null, 송금 REQUESTED null, RETURN REJECTED",
+            "RECEIVED, A0007, '', 송금 UNKNOWN null, RETURN UNKNOWN",
+            "NO_RESPONSE, null, null, 송금 UNKNOWN null, RETURN UNKNOWN"})
+    void 반환이_성공하지_않아도_다시_보내지_않고_회차와_알림이_없다(TransferDelivery delivery, String rspCode,
+                                                  String bankRspCode, String transfer, String step) {
+        withdrawAnswers(SUCCESS);
+        depositAnswers(REJECTED);
+        returnAnswers(new TransferAnswer(delivery, rspCode, bankRspCode, null));
+
+        sendService.send(accept());
+
+        assertThat(state()).containsExactly(transfer, "WITHDRAW SUCCEEDED", "DEPOSIT REJECTED", step);
+        assertThat(eventCount()).isZero();
+        assertThat(installmentRepository.count()).isZero();
+        verifySent(1, 1, 1);
+    }
+
+    @Test
+    void 반환_줄을_저장하지_못하면_입금도_되돌려지고_반환을_보내지_않는다(CapturedOutput output) {
+        withdrawAnswers(SUCCESS);
+        depositAnswers(REJECTED);
+        TransferStep withdraw = accept();
+        // 같은 차례의 반환 줄을 미리 넣어 유일 제약에 걸리게 한다
+        jdbcClient.sql("""
+                INSERT INTO tb_rmt_stp_d (rmt_sn, stp_type_cd, stp_seq, bank_dlng_id, fntc_utztn_no, amt, stts_cd, dmnd_dt)
+                VALUES (?, 'RETURN', 1, 'M202612345U999999999', ?, 1000, 'REJECTED', NOW(3))""")
+                .params(withdraw.getTransferId(), SENDER_FINTECH).update();
+
+        sendService.send(withdraw);
+
+        assertThat(state()).containsExactlyInAnyOrder("송금 REQUESTED null",
+                "WITHDRAW SUCCEEDED", "DEPOSIT REQUESTED", "RETURN REJECTED"); // 반환은 미리 넣은 줄
+        assertThat(eventCount()).isZero();
+        verifySent(1, 1);
+        assertThat(output.getAll()).containsPattern("ERROR .*TransferSendService .*DataIntegrityViolationException");
+    }
+
+    @Test
+    void 반환이_끝난_계약은_새_멱등_키로_다시_보낼_수_있다() {
+        withdrawAnswers(SUCCESS);
+        depositAnswers(REJECTED);
+        returnAnswers(SUCCESS);
+        sendService.send(accept());
+
+        assertThat(acceptAgain()).isPresent();
+    }
+
+    @Test
+    void 반환이_보류된_계약은_새_멱등_키로도_다시_보낼_수_없다() {
+        withdrawAnswers(SUCCESS);
+        depositAnswers(REJECTED);
+        returnAnswers(REJECTED);
+        sendService.send(accept());
+
+        assertThat(acceptAgain()).isEmpty();
+        assertThat(transferRepository.count()).isEqualTo(1);
+        assertThat(eventCount()).isZero();
     }
 
     @Test
@@ -239,19 +325,39 @@ class TransferSendServiceTest {
         when(openBankingClient.deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any())).thenReturn(answer);
     }
 
+    private void returnAnswers(TransferAnswer answer) {
+        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any()))
+                .thenReturn(answer);
+    }
+
     private void verifySent(int withdraws, int deposits) {
+        verifySent(withdraws, deposits, 0);
+    }
+
+    private void verifySent(int withdraws, int deposits, int returns) {
         verify(openBankingClient, times(withdraws))
                 .withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any());
         verify(openBankingClient, times(deposits))
                 .deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any());
+        verify(openBankingClient, times(returns))
+                .returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any());
         verifyNoMoreInteractions(openBankingClient);
     }
 
     private TransferStep accept() {
+        return accept("T-1", "00000000-0000-0000-0000-000000000001").orElseThrow();
+    }
+
+    /** 같은 계약을 새 요청번호 · 새 멱등 키로. */
+    private Optional<TransferStep> acceptAgain() {
+        return accept("T-2", "00000000-0000-0000-0000-000000000002");
+    }
+
+    private Optional<TransferStep> accept(String requestNo, String idemKey) {
         return transferService.acceptDisbursement(new TransferDisburseRequest(
-                "T-1", "00000000-0000-0000-0000-000000000001", 10, "L-10", 1000,
+                requestNo, idemKey, 10, "L-10", 1000,
                 new Party(1, SENDER_FINTECH, SENDER_NAME), new Party(2, RECEIVER_FINTECH, RECEIVER_NAME),
-                List.of(new ScheduleItem("1", LocalDate.of(2027, 1, 31), 1000L)))).orElseThrow();
+                List.of(new ScheduleItem("1", LocalDate.of(2027, 1, 31), 1000L))));
     }
 
     private static TransferAnswer received(String rspCode, String bankRspCode) {

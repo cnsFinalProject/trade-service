@@ -8,5 +8,7 @@ public enum TransferFailureCode {
     ACCOUNT_SUSPENDED,
     ACCOUNT_CLOSED,
     /** 보내는 계좌와 받는 계좌가 같음 */
-    SAME_ACCOUNT
+    SAME_ACCOUNT,
+    /** 입금이 거절돼 보낸 사람에게 돌려줌 */
+    DEPOSIT_REJECTED_RETURNED
 }

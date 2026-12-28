@@ -2,6 +2,8 @@ package com.br.trade.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
 import com.br.common.error.BusinessException;
 import com.br.common.event.EventPublisher;
@@ -31,6 +33,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -43,6 +46,8 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -70,6 +75,7 @@ class TransferResultServiceTest {
     private static final LocalDate DUE_DATE = LocalDate.of(2027, 1, 31);
     private static final Instant WITHDRAWN_AT = Instant.parse("2026-12-28T15:30:01.456Z");
     private static final Instant DEPOSITED_AT = Instant.parse("2026-12-28T15:30:02.789Z");
+    private static final Instant RETURNED_AT = Instant.parse("2026-12-28T15:30:03.123Z");
 
     @Container
     @ServiceConnection
@@ -89,6 +95,8 @@ class TransferResultServiceTest {
     TransactionTemplate transactionTemplate;
     @Autowired
     JdbcClient jdbcClient;
+    @MockitoSpyBean
+    EventPublisher eventPublisher;
 
     @BeforeEach
     void setUp() {
@@ -188,13 +196,11 @@ class TransferResultServiceTest {
 
     @ParameterizedTest(name = "{0} {1}")
     @CsvSource(nullValues = "null", value = {
-            "REJECTED, 423, REJECTED, REQUESTED",
-            "REJECTED, null, REJECTED, REQUESTED", // A0304
             "MAINTENANCE, null, REJECTED, REQUESTED",
             "NOT_RECEIVED, null, REJECTED, REQUESTED",
             "UNKNOWN, null, UNKNOWN, UNKNOWN"})
-    void 입금이_안_됐거나_모르면_회차를_만들지_않고_알리지_않는다(TransferOutcome outcome, String bankRspCode,
-                                              TransferStepStatus step, TransferStatus status, CapturedOutput output) {
+    void 입금이_안_들어갔거나_모르면_반환과_회차를_만들지_않고_알리지_않는다(TransferOutcome outcome, String bankRspCode,
+                                                    TransferStepStatus step, TransferStatus status) {
         TransferStep deposit = depositStep();
 
         assertThat(resultService.record(deposit, new TransferResult(outcome, null, bankRspCode))).isEmpty();
@@ -203,10 +209,114 @@ class TransferResultServiceTest {
         assertTransfer(status, null, null);
         assertThat(stepRepository.count()).isEqualTo(2);
         assertNothingAnnounced();
-        if (outcome == TransferOutcome.REJECTED) {
-            assertThat(output.getAll())
-                    .containsPattern("ERROR .*TransferResultService .*transferId=" + deposit.getTransferId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 입금이_거절되면_보낸_사람에게_보낼_반환_단계를_저장하고_돌려준다(boolean unknownFirst, CapturedOutput output) {
+        TransferStep deposit = depositStep();
+        if (unknownFirst) {
+            resultService.record(deposit, new TransferResult(TransferOutcome.UNKNOWN, null));
         }
+
+        TransferStep returned = resultService.record(deposit, rejected("423")).orElseThrow();
+
+        assertStep(deposit, TransferStepStatus.REJECTED, null);
+        assertTransfer(TransferStatus.REQUESTED, null, null);
+        assertThat(stepRepository.count()).isEqualTo(3);
+        TransferStep saved = stepRepository.findById(returned.getId()).orElseThrow();
+        assertThat(saved.getTransferId()).isEqualTo(deposit.getTransferId());
+        assertThat(saved.getType()).isEqualTo(TransferStepType.RETURN);
+        assertThat(saved.getSeq()).isEqualTo(1);
+        assertThat(saved.getStatus()).isEqualTo(TransferStepStatus.REQUESTED);
+        assertThat(saved.getFintechUseNum()).isEqualTo(SENDER_FINTECH);
+        assertThat(saved.getAmount()).isEqualTo(1000);
+        assertThat(saved.getBankTranId()).hasSize(20).isNotEqualTo(deposit.getBankTranId());
+        // 은행과 결과조회에 그대로 넘기는 값이라 돌려준 값과 저장된 값이 같아야 한다
+        assertThat(saved.getBankTranId()).isEqualTo(returned.getBankTranId());
+        assertThat(saved.getRequestedAt()).isEqualTo(returned.getRequestedAt());
+        assertNothingAnnounced();
+        assertThat(output.getAll())
+                .containsPattern("WARN .*TransferResultService .*transferId=" + deposit.getTransferId() + " .*423")
+                .doesNotContainPattern("ERROR .*TransferResultService");
+    }
+
+    @Test
+    void 반환_줄을_저장하지_못하면_입금_거절도_되돌려진다() {
+        TransferStep deposit = depositStep();
+        blockReturn(deposit.getTransferId());
+
+        assertThatThrownBy(() -> resultService.record(deposit, rejected("423")))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        assertStep(deposit, TransferStepStatus.REQUESTED, null);
+        assertTransfer(TransferStatus.REQUESTED, null, null);
+        assertThat(stepRepository.count()).isEqualTo(3); // 막으려고 넣은 줄까지
+        assertNothingAnnounced();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 반환이_성공하면_송금을_실패로_끝내고_완료_시각_없이_알린다(boolean unknownFirst) {
+        TransferStep returned = returnStep();
+        if (unknownFirst) {
+            resultService.record(returned, new TransferResult(TransferOutcome.UNKNOWN, null));
+        }
+
+        assertThat(resultService.record(returned, succeeded(RETURNED_AT))).isEmpty();
+
+        assertStep(returned, TransferStepStatus.SUCCEEDED, RETURNED_AT);
+        assertTransfer(TransferStatus.FAILED, TransferFailureCode.DEPOSIT_REJECTED_RETURNED, null);
+        assertThat(installments()).isEmpty();
+        assertThat(events()).containsExactly("transfer-result 10 {\"requestNo\":\"T-1\",\"transferId\":"
+                + returned.getTransferId() + ",\"contractId\":10,\"result\":\"FAILED\","
+                + "\"failureCode\":\"DEPOSIT_REJECTED_RETURNED\",\"depositedAt\":null}");
+    }
+
+    @ParameterizedTest(name = "{0} {1} → {2}, {3}")
+    @CsvSource(nullValues = "null", value = {
+            "REJECTED, 423, REJECTED, RETURN_HELD, ERROR",
+            "REJECTED, null, REJECTED, RETURN_HELD, ERROR", // A0304
+            "MAINTENANCE, null, REJECTED, REQUESTED, WARN",
+            "NOT_RECEIVED, null, REJECTED, REQUESTED, WARN",
+            "UNKNOWN, null, UNKNOWN, UNKNOWN, null"})
+    void 반환이_안_됐거나_모르면_알리지_않고_다시_보낼_단계도_없다(
+            TransferOutcome outcome, String bankRspCode, TransferStepStatus step, TransferStatus status, String logLevel,
+            CapturedOutput output) {
+        TransferStep returned = returnStep();
+        int logStart = output.getAll().length();
+
+        assertThat(resultService.record(returned, new TransferResult(outcome, null, bankRspCode))).isEmpty();
+
+        assertStep(returned, step, null);
+        assertTransfer(status, null, null);
+        assertThat(stepRepository.count()).isEqualTo(3);
+        assertNothingAnnounced();
+        String log = output.getAll().substring(logStart);
+        if (logLevel == null) {
+            assertThat(log).doesNotContainPattern("(WARN|ERROR) .*TransferResultService");
+        } else {
+            assertThat(log).containsPattern(logLevel + " .*TransferResultService .*transferId="
+                    + returned.getTransferId() + " contractId=10 .*" + (bankRspCode == null ? "" : bankRspCode));
+        }
+    }
+
+    @Test
+    void 반환_성공을_저장하다_알림에서_실패하면_모두_되돌려진다() {
+        TransferStep returned = returnStep();
+        // 아웃박스에 넣은 뒤에 실패시켜, 들어간 줄도 사라지는지 본다
+        doAnswer(call -> {
+            call.callRealMethod();
+            assertThat(events()).hasSize(1); // 같은 트랜잭션이라 보인다
+            throw new IllegalStateException("가짜 실패");
+        }).when(AopTestUtils.<EventPublisher>getTargetObject(eventPublisher)).publish(any(), any(), any());
+
+        assertThatThrownBy(() -> resultService.record(returned, succeeded(RETURNED_AT)))
+                .isInstanceOf(IllegalStateException.class).hasMessage("가짜 실패");
+
+        assertStep(returned, TransferStepStatus.REQUESTED, null);
+        assertTransfer(TransferStatus.REQUESTED, null, null);
+        assertNothingAnnounced();
     }
 
     @Test
@@ -257,6 +367,34 @@ class TransferResultServiceTest {
         assertThat(events()).hasSize(1);
     }
 
+    @Test
+    void 거절된_입금에_결과가_또_오면_반환_줄이_늘지_않는다() {
+        TransferStep deposit = depositStep();
+        resultService.record(deposit, rejected("423"));
+
+        assertThat(resultService.record(deposit, rejected("423"))).isEmpty();
+        assertThat(resultService.record(deposit, succeeded(DEPOSITED_AT))).isEmpty();
+
+        assertStep(deposit, TransferStepStatus.REJECTED, null);
+        assertTransfer(TransferStatus.REQUESTED, null, null);
+        assertThat(stepRepository.count()).isEqualTo(3);
+        assertNothingAnnounced();
+    }
+
+    @Test
+    void 확정된_반환에_결과가_또_오면_아무것도_바뀌지_않는다() {
+        TransferStep returned = returnStep();
+        resultService.record(returned, succeeded(RETURNED_AT));
+
+        assertThat(resultService.record(returned, succeeded(RETURNED_AT.plusSeconds(60)))).isEmpty();
+        assertThat(resultService.record(returned, rejected("423"))).isEmpty();
+
+        assertStep(returned, TransferStepStatus.SUCCEEDED, RETURNED_AT);
+        assertTransfer(TransferStatus.FAILED, TransferFailureCode.DEPOSIT_REJECTED_RETURNED, null);
+        assertThat(stepRepository.count()).isEqualTo(3);
+        assertThat(events()).hasSize(1);
+    }
+
     @ParameterizedTest
     @EnumSource
     void 단계는_바뀌는데_송금이_안_바뀌면_단계도_되돌려진다(TransferOutcome outcome) {
@@ -271,6 +409,14 @@ class TransferResultServiceTest {
         TransferStep deposit = depositStep();
         holdTransfer();
         assertRolledBack(deposit, outcome);
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void 반환_단계도_송금이_안_바뀌면_되돌려진다(TransferOutcome outcome) {
+        TransferStep returned = returnStep();
+        holdTransfer();
+        assertRolledBack(returned, outcome);
     }
 
     private void assertRolledBack(TransferStep step, TransferOutcome outcome) {
@@ -302,6 +448,22 @@ class TransferResultServiceTest {
 
     private TransferStep depositStep(ScheduleItem... schedule) {
         return resultService.record(accept(schedule), succeeded(WITHDRAWN_AT)).orElseThrow();
+    }
+
+    private TransferStep returnStep() {
+        return resultService.record(depositStep(), rejected("423")).orElseThrow();
+    }
+
+    /** 같은 차례의 반환 줄을 미리 넣어 반환 저장이 유일 제약에 걸리게 한다. */
+    private void blockReturn(long transferId) {
+        jdbcClient.sql("""
+                INSERT INTO tb_rmt_stp_d (rmt_sn, stp_type_cd, stp_seq, bank_dlng_id, fntc_utztn_no, amt, stts_cd, dmnd_dt)
+                VALUES (?, 'RETURN', 1, 'M202612345U999999999', ?, 1000, 'REJECTED', NOW(3))""")
+                .params(transferId, SENDER_FINTECH).update();
+    }
+
+    private static TransferResult rejected(String bankRspCode) {
+        return new TransferResult(TransferOutcome.REJECTED, null, bankRspCode);
     }
 
     private static TransferResult succeeded(Instant completedAt) {
