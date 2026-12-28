@@ -7,6 +7,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
@@ -41,6 +42,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -152,8 +154,9 @@ class TransferSendServiceTest {
     @Test
     void 출금_성공_응답의_거래번호가_다르면_모름이고_입금을_보내지_않는다() {
         RestClient.Builder builder = RestClient.builder();
-        MockRestServiceServer.bindTo(builder).build()
-                .expect(requestTo("http://localhost:9999/v2.0/transfer/withdraw/fin_num"))
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("http://localhost:9999/v2.0/transfer/withdraw/fin_num"))
+                .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess("""
                         {"api_tran_dtm":"20261229003001456","rsp_code":"A0000","bank_rsp_code":"000",
                          "bank_tran_id":"M202612345U999999999"}""", MediaType.APPLICATION_JSON));
@@ -164,6 +167,8 @@ class TransferSendServiceTest {
 
         sendService.send(accept());
 
+        // 주소나 메서드가 틀려도 결과는 모름이라, 요청이 맞게 나갔는지 따로 확인한다
+        server.verify();
         assertThat(state()).containsExactly("송금 UNKNOWN null", "WITHDRAW UNKNOWN");
         assertThat(eventCount()).isZero();
         verifySent(1, 0);
