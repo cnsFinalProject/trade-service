@@ -3,10 +3,12 @@ package com.br.trade.repository;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferFailureCode;
 import com.br.trade.entity.TransferStatus;
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
@@ -33,6 +35,11 @@ public interface TransferRepository extends JpaRepository<Transfer, Long> {
                                 com.br.trade.entity.TransferStatus.RETURN_HELD)
             """)
     Optional<Transfer> findPendingRepayment(long contractId);
+
+    /** 송금 줄을 잠그고 읽는다. 같은 송금의 결과 저장이 겹치지 않게 단계보다 먼저 잠근다. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from Transfer t where t.id = :id")
+    Optional<Transfer> findByIdForUpdate(long id);
 
     @Query("select t.status from Transfer t where t.id = :id")
     Optional<TransferStatus> findStatus(long id);

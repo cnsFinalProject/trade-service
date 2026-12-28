@@ -52,7 +52,7 @@ public class ResultClassifier {
         if ("A0002".equals(answer.rspCode()) && MAINTENANCE_CODES.contains(answer.bankRspCode())) {
             return new TransferResult(TransferOutcome.MAINTENANCE, null);
         }
-        return new TransferResult(isRejected(stepType, answer) ? TransferOutcome.REJECTED : TransferOutcome.UNKNOWN, null);
+        return rejectedOrUnknown(stepType, answer);
     }
 
     /**
@@ -71,7 +71,7 @@ public class ResultClassifier {
         if ("813".equals(answer.bankRspCode())) {
             return new TransferResult(TransferOutcome.NOT_RECEIVED, null);
         }
-        return new TransferResult(isRejected(stepType, answer) ? TransferOutcome.REJECTED : TransferOutcome.UNKNOWN, null);
+        return rejectedOrUnknown(stepType, answer);
     }
 
     private static boolean isSuccess(TransferAnswer answer) {
@@ -82,6 +82,12 @@ public class ResultClassifier {
     private static TransferResult succeeded(TransferAnswer answer) {
         Instant completedAt = toInstant(answer.apiTranDtm());
         return new TransferResult(completedAt == null ? TransferOutcome.UNKNOWN : TransferOutcome.SUCCEEDED, completedAt);
+    }
+
+    private static TransferResult rejectedOrUnknown(TransferStepType stepType, TransferAnswer answer) {
+        return isRejected(stepType, answer)
+                ? new TransferResult(TransferOutcome.REJECTED, null, answer.bankRspCode())
+                : new TransferResult(TransferOutcome.UNKNOWN, null);
     }
 
     /** 429(하루 한도)는 출금에만 있다. */
