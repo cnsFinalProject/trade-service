@@ -40,7 +40,7 @@ class OpenBankingClientTransactionListTest {
 
     @Test
     void 첫_쪽은_다음_쪽_값을_비워_보내고_줄을_읽는다() {
-        expectCall("", """
+        expectCall(null, """
                 {"rsp_code": "A0000", "bank_rsp_code": "000", "next_page_yn": "Y",
                  "befor_inquiry_trace_info": "77",
                  "res_list": [
@@ -73,7 +73,7 @@ class OpenBankingClientTransactionListTest {
 
     @Test
     void 은행_점검이면_잠시_뒤_다시_할_수_있는_오류다() {
-        expectCall("", """
+        expectCall(null, """
                 {"rsp_code": "A0002", "bank_rsp_code": "", "next_page_yn": "N",
                  "befor_inquiry_trace_info": "", "res_list": []}
                 """);
@@ -83,7 +83,7 @@ class OpenBankingClientTransactionListTest {
 
     @Test
     void 거절이면_다시_해도_같은_오류다(CapturedOutput output) {
-        expectCall("", """
+        expectCall(null, """
                 {"rsp_code": "A0999", "bank_rsp_code": "", "next_page_yn": "N",
                  "befor_inquiry_trace_info": "", "res_list": []}
                 """);
@@ -94,7 +94,7 @@ class OpenBankingClientTransactionListTest {
 
     @Test
     void 금액을_읽을_수_없으면_빈_목록으로_넘기지_않는다() {
-        expectCall("", """
+        expectCall(null, """
                 {"rsp_code": "A0000", "bank_rsp_code": "000", "next_page_yn": "N",
                  "befor_inquiry_trace_info": "",
                  "res_list": [{"tran_date": "20261225", "inout_type": "입금", "tran_amt": "이백만",
@@ -117,7 +117,9 @@ class OpenBankingClientTransactionListTest {
                 .andExpect(queryParam("to_date", "20261228"))
                 .andExpect(queryParam("sort_order", "D"))
                 .andExpect(queryParam("tran_dtime", matchesPattern("\\d{14}")))
-                .andExpect(queryParam("befor_inquiry_trace_info", cursor))
+                .andExpect(cursor == null
+                        ? request -> assertThat(request.getURI().getQuery()).doesNotContain("befor_inquiry_trace_info")
+                        : queryParam("befor_inquiry_trace_info", cursor))
                 .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
     }
 
