@@ -4,6 +4,8 @@ import com.br.trade.entity.TransferStep;
 import com.br.trade.entity.TransferStepStatus;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -45,6 +47,38 @@ public interface TransferStepRepository extends JpaRepository<TransferStep, Long
                and s.type = com.br.trade.entity.TransferStepType.RETURN
             """)
     int findLastReturnSeq(long transferId);
+
+    /** 결과를 조회할 단계: 진행 중인 송금에서 before보다 먼저 요청했는데 아직 확정되지 않은 것. 오래된 것부터 준다. */
+    @Query("""
+            select s from TransferStep s
+              join Transfer t on t.id = s.transferId
+             where s.status in (com.br.trade.entity.TransferStepStatus.REQUESTED,
+                                com.br.trade.entity.TransferStepStatus.UNKNOWN)
+               and t.status in (com.br.trade.entity.TransferStatus.REQUESTED,
+                                com.br.trade.entity.TransferStatus.UNKNOWN)
+               and s.requestedAt < :before
+             order by s.requestedAt, s.id
+            """)
+    List<TransferStep> findUnconfirmed(Instant before);
+
+    /**
+     * 다시 보낼 단계: 송금이 REQUESTED인데 마지막 단계가 거절된 입금 · 반환인 것. 오래된 것부터 준다.
+     * 확정 거절된 입금은 뒤에 반환 단계가 있고 확정 거절된 반환은 송금이 RETURN_HELD라, 점검이거나 은행에 안 들어간 것만 남는다.
+     */
+    @Query("""
+            select s from TransferStep s
+              join Transfer t on t.id = s.transferId
+             where t.status = com.br.trade.entity.TransferStatus.REQUESTED
+               and s.status = com.br.trade.entity.TransferStepStatus.REJECTED
+               and s.type in (com.br.trade.entity.TransferStepType.DEPOSIT,
+                              com.br.trade.entity.TransferStepType.RETURN)
+               and s.id = (select max(l.id) from TransferStep l where l.transferId = t.id)
+             order by s.requestedAt, s.id
+            """)
+    List<TransferStep> findResendable();
+
+    /** 송금의 마지막 단계. */
+    Optional<TransferStep> findFirstByTransferIdOrderByIdDesc(long transferId);
 
     /** 준 거래번호 중 바로바로가 보낸 것(송금 단계에 있는 것)만. */
     @Query("select s.bankTranId from TransferStep s where s.bankTranId in :bankTranIds")

@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -232,6 +233,73 @@ class TransferRepositoryTest {
         moveTo(saveStep(transfer, TransferStepType.DEPOSIT, 1).getId(), TransferStepStatus.REJECTED);
 
         assertThat(saveStep(transfer, TransferStepType.RETURN, 2).getId()).isNotNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"REQUESTED, REQUESTED", "REQUESTED, UNKNOWN", "UNKNOWN, REQUESTED", "UNKNOWN, UNKNOWN"})
+    void 확인할_단계는_요청한_지_1분이_넘은_것만_준다(TransferStatus transferStatus, TransferStepStatus stepStatus) {
+        long id = saveStep(savedIn(transferStatus), TransferStepType.WITHDRAW, 1).getId();
+        moveTo(id, stepStatus);
+
+        // 1분 = REQUESTED_AT이 지금 - 1분과 같을 때는 아직 아니다
+        assertThat(stepRepository.findUnconfirmed(REQUESTED_AT)).isEmpty();
+        assertThat(stepRepository.findUnconfirmed(REQUESTED_AT.plusMillis(1)))
+                .extracting(TransferStep::getId).containsExactly(id);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TransferStatus.class, names = {"SUCCEEDED", "FAILED", "RETURN_HELD"})
+    void 끝났거나_반환_보류인_송금의_단계는_확인하지_않는다(TransferStatus status) {
+        saveStep(savedIn(status), TransferStepType.WITHDRAW, 1);
+
+        assertThat(stepRepository.findUnconfirmed(REQUESTED_AT.plusSeconds(3600))).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TransferStepStatus.class, names = {"SUCCEEDED", "REJECTED"})
+    void 확정된_단계는_확인하지_않는다(TransferStepStatus status) {
+        stepIn(status);
+
+        assertThat(stepRepository.findUnconfirmed(REQUESTED_AT.plusSeconds(3600))).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "REQUESTED, DEPOSIT, REJECTED, true",
+            "REQUESTED, RETURN, REJECTED, true",
+            "REQUESTED, WITHDRAW, REJECTED, false",
+            "REQUESTED, DEPOSIT, UNKNOWN, false",
+            "REQUESTED, DEPOSIT, REQUESTED, false",
+            "UNKNOWN, RETURN, REJECTED, false",
+            "RETURN_HELD, RETURN, REJECTED, false",
+            "FAILED, RETURN, REJECTED, false",
+            "SUCCEEDED, DEPOSIT, REJECTED, false"})
+    void 다시_보낼_단계는_진행_중인_송금의_거절된_입금과_반환뿐이다(
+            TransferStatus transferStatus, TransferStepType type, TransferStepStatus stepStatus, boolean found) {
+        long id = saveStep(savedIn(transferStatus), type, 1).getId();
+        moveTo(id, stepStatus);
+
+        assertThat(stepRepository.findResendable()).extracting(TransferStep::getId)
+                .isEqualTo(found ? List.of(id) : List.of());
+    }
+
+    @Test
+    void 뒤에_다른_단계가_있는_거절된_입금은_다시_보내지_않는다() {
+        Transfer transfer = saveTransfer();
+        moveTo(saveStep(transfer, TransferStepType.DEPOSIT, 1).getId(), TransferStepStatus.REJECTED);
+        TransferStep last = saveStep(transfer, TransferStepType.RETURN, 2);
+
+        assertThat(stepRepository.findResendable()).isEmpty();
+        assertThat(stepRepository.findFirstByTransferIdOrderByIdDesc(transfer.getId()).orElseThrow().getId())
+                .isEqualTo(last.getId());
+    }
+
+    private Transfer savedIn(TransferStatus status) {
+        Transfer transfer = saveTransfer();
+        if (status != TransferStatus.REQUESTED) {
+            transferRepository.changeStatus(transfer.getId(), List.of(TransferStatus.REQUESTED), status, "SVC:trade-service");
+        }
+        return transfer;
     }
 
     private Transfer saveTransfer() {
