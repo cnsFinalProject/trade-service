@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.br.trade.entity.Transfer;
+import com.br.trade.entity.TransferFailureCode;
 import com.br.trade.entity.TransferKind;
 import com.br.trade.entity.TransferStatus;
 import com.br.trade.entity.TransferStep;
@@ -167,6 +168,34 @@ class TransferRepositoryTest {
         assertThat(transferRepository.findById(id).orElseThrow().getUpdatedBy()).isNotEqualTo(ACTOR);
     }
 
+    @ParameterizedTest
+    @EnumSource(value = TransferStatus.class, names = {"REQUESTED", "UNKNOWN"})
+    void 진행_중인_송금은_settle이_상태와_실패_이유를_함께_바꾼다(TransferStatus before) {
+        long id = transferIn(before);
+
+        assertThat(transferRepository.settle(id, TransferStatus.FAILED, TransferFailureCode.ACCOUNT_CLOSED, null, ACTOR))
+                .isEqualTo(1);
+
+        Transfer transfer = transferRepository.findById(id).orElseThrow();
+        assertThat(transfer.getStatus()).isEqualTo(TransferStatus.FAILED);
+        assertThat(transfer.getFailureCode()).isEqualTo(TransferFailureCode.ACCOUNT_CLOSED);
+        assertThat(transfer.getCompletedAt()).isNull();
+        assertThat(transfer.getUpdatedBy()).isEqualTo(ACTOR);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TransferStatus.class, names = {"SUCCEEDED", "FAILED", "RETURN_HELD"})
+    void 끝났거나_반환_보류인_송금은_settle이_0줄이고_그대로다(TransferStatus before) {
+        long id = transferIn(before);
+
+        assertThat(transferRepository.settle(id, TransferStatus.SUCCEEDED, null, COMPLETED_AT, ACTOR)).isZero();
+
+        Transfer transfer = transferRepository.findById(id).orElseThrow();
+        assertThat(transfer.getStatus()).isEqualTo(before);
+        assertThat(transfer.getCompletedAt()).isNull();
+        assertThat(transfer.getUpdatedBy()).isNotEqualTo(ACTOR);
+    }
+
     @Test
     void 결과를_모르는_단계는_REQUESTED로_되돌리지_않는다() {
         long id = stepIn(TransferStepStatus.UNKNOWN);
@@ -220,6 +249,13 @@ class TransferRepositoryTest {
                 .bankTranId("M202612345U%09d".formatted(serial))
                 .fintechUseNum(type == TransferStepType.DEPOSIT ? RECEIVER_FINTECH : SENDER_FINTECH)
                 .amount(transfer.getAmount()).requestedAt(REQUESTED_AT).build());
+    }
+
+    private long transferIn(TransferStatus status) {
+        long id = saveTransfer().getId();
+        assertThat(transferRepository.changeStatus(id, List.of(TransferStatus.REQUESTED), status, "SVC:trade-service"))
+                .isEqualTo(1);
+        return id;
     }
 
     private long stepIn(TransferStepStatus status) {
