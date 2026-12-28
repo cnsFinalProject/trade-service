@@ -21,7 +21,7 @@ public class AdminInternalController {
     private final AdminQueryService adminQueryService;
 
     @GetMapping("/transfers/issues")
-    @Operation(summary = "INT-TR-06 / F-ADM-06 · 처리 이상 건 목록(지금은 반환 보류만)")
+    @Operation(summary = "INT-TR-06 / F-ADM-06 · 처리 이상 건 목록(반환 보류, 30분 넘게 확인 중)")
     public TransferIssueListResponse getTransferIssues(@RequestParam(required = false) Instant since) {
         return adminQueryService.getTransferIssues(since);
     }
