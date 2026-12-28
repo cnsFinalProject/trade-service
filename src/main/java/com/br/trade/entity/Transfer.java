@@ -18,7 +18,7 @@ import lombok.NoArgsConstructor;
 /**
  * tb_rmt_t · 송금. 두 사람의 이름 · 핀테크이용번호 · 일정은 버튼을 누른 때 값이고 고치지 않는다.
  * 상태는 {@link com.br.trade.repository.TransferRepository#changeStatus}로만 바꾼다(P4).
- * 회차 · 실패 코드 · 완료 시각 · 확인 기록 칸은 쓰는 단계에서 넣는다. 그전에는 DB에 기본값으로 남는다.
+ * 실패 코드 · 완료 시각 · 확인 기록 칸은 쓰는 단계에서 넣는다. 그전에는 DB에 기본값으로 남는다.
  */
 @Entity
 @Table(name = "tb_rmt_t")
@@ -46,6 +46,10 @@ public class Transfer extends BaseTimeEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "prps_cd", nullable = false, length = 20)
     private TransferKind kind;
+
+    /** 갚는 회차. 갚기면 반드시 있고 대여 송금이면 없다(DB CHECK) */
+    @Column(name = "inst_sn")
+    private Long installmentId;
 
     @Column(name = "sndr_mbr_sn", nullable = false)
     private Long senderId;
@@ -81,7 +85,7 @@ public class Transfer extends BaseTimeEntity {
 
     @Builder
     private Transfer(String requestNo, String idemKey, Long contractId, String contractNo, TransferKind kind,
-                     Long senderId, Long receiverId, String senderName, String receiverName,
+                     Long installmentId, Long senderId, Long receiverId, String senderName, String receiverName,
                      String senderFintechUseNum, String receiverFintechUseNum, long amount, String schedule,
                      Instant requestedAt) {
         this.requestNo = requestNo;
@@ -89,6 +93,7 @@ public class Transfer extends BaseTimeEntity {
         this.contractId = contractId;
         this.contractNo = contractNo;
         this.kind = kind;
+        this.installmentId = installmentId;
         this.senderId = senderId;
         this.receiverId = receiverId;
         this.senderName = senderName;

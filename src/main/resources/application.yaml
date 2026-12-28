@@ -32,6 +32,9 @@ br:
     org-code: ${OPENBANKING_ORG_CODE:M202612345}
     # 출금이체 요청의 약정계좌. 비어 있으면 가짜 번호를 쓴다(모의는 비었는지만 본다)
     contract-account-num: ${OPENBANKING_CONTRACT_ACCOUNT_NUM:}
+  transfer:
+    # 회원의 하루(한국 날짜) 출금 한도, 원. 모의 오픈뱅킹의 openbanking.withdraw-daily-limit과 같은 값이어야 한다
+    withdraw-daily-limit: 10000000
   # user 내부 API 주소. 이름과 기본값은 gateway와 같다
   user:
     base-url: ${USER_URL:http://user-service:8080}

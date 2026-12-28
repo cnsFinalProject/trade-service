@@ -4,6 +4,7 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.trade.config.OpenBankingConfig;
 import com.br.trade.config.OpenBankingProperties;
+import com.br.trade.dto.openbanking.AccountBalanceResponse;
 import com.br.trade.dto.openbanking.AccountLinkRequest;
 import com.br.trade.dto.openbanking.AccountLinkResponse;
 import com.br.trade.dto.openbanking.TransferAnswer;
@@ -22,6 +23,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -52,6 +54,7 @@ public class OpenBankingClient {
     static final String API_KEY_HEADER = "X-API-Key";
     private static final String RSP_OK = "A0000";
     private static final String RSP_BANK_ERROR = "A0002";
+    private static final String BANK_RSP_OK = "000";
     private static final String BANK_RSP_NO_ACCOUNT = "404";
     private static final int USER_SEQ_NO_LENGTH = 10; // 금결원 AN(10), opbk_user_no VARCHAR(10)
 
@@ -130,6 +133,33 @@ public class OpenBankingClient {
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
         return false;
+    }
+
+    /**
+     * INT-OB-07 잔액조회. 출금 가능 금액을 주고, 은행 점검이면 비어 있다. 금액을 읽을 수 없으면 503, 그 밖의 거절은 500.
+     * TODO(결정필요): 모의 오픈뱅킹의 잔액조회 결과 코드(점검 A0002 + 빈 값 · A0002 + 404 · A0999)가 가안이라, 바뀌면 여기도 맞춘다
+     */
+    public OptionalLong getAvailableAmount(String bankTranId, String fintechUseNum) {
+        AccountBalanceResponse response = call("INT-OB-07", restClient.get()
+                .uri("/v2.0/account/balance/fin_num?bank_tran_id={bankTranId}&fintech_use_num={fintechUseNum}"
+                                + "&tran_dtime={tranDtime}",
+                        bankTranId, fintechUseNum, Instant.now().atZone(KST).format(TRAN_DTIME)),
+                AccountBalanceResponse.class);
+        if (RSP_BANK_ERROR.equals(response.rspCode()) && !StringUtils.hasText(response.bankRspCode())) {
+            return OptionalLong.empty();
+        }
+        if (!RSP_OK.equals(response.rspCode()) || !BANK_RSP_OK.equals(response.bankRspCode())) {
+            log.error("오픈뱅킹 거절 INT-OB-07 bank_tran_id={} rsp_code={} bank_rsp_code={}",
+                    bankTranId, response.rspCode(), response.bankRspCode());
+            throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
+        }
+        try {
+            return OptionalLong.of(Long.parseLong(response.availableAmt()));
+        } catch (NumberFormatException e) {
+            // 예외 문장에 받은 값(잔액)이 들어 있어 남기지 않는다
+            log.warn("오픈뱅킹 응답 오류 INT-OB-07 출금 가능 금액을 읽을 수 없음 bank_tran_id={}", bankTranId);
+            throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
+        }
     }
 
     /**
