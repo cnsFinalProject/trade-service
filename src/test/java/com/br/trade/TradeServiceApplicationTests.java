@@ -9,7 +9,8 @@ import org.springframework.context.annotation.Import;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest
+@SpringBootTest(properties = {"DISBURSE_LISTENER_ENABLED=true",
+		"OPENBANKING_BASE_URL=http://localhost:9999", "OPENBANKING_API_KEY=fake-test-key-0000"})
 class TradeServiceApplicationTests {
 
 	@Test
@@ -17,8 +18,8 @@ class TradeServiceApplicationTests {
 	}
 
 	@Test
-	void 기본_설정이면_이벤트를_받는_리스너가_없다(@Autowired KafkaListenerEndpointRegistry registry) {
-		assertThat(registry.getListenerContainers()).isEmpty();
+	void 이벤트_받기를_켜는_값이_있어도_테스트에서는_리스너가_시작하지_않는다(@Autowired KafkaListenerEndpointRegistry registry) {
+		assertThat(registry.getListenerContainers()).isNotEmpty().noneMatch(container -> container.isRunning());
 	}
 
 }
