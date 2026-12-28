@@ -83,6 +83,22 @@ public class TransferResultService {
         return saveStep(transfer, TransferStepType.RETURN, stepRepository.findLastReturnSeq(transferId) + 1, fintechUseNum);
     }
 
+    /**
+     * F-TR-23: 은행에 안 들어간 입금 · 반환을 새 단계 · 새 거래번호로 저장하고 돌려준다. 은행은 이 트랜잭션이 커밋된 뒤에 부른다(P1).
+     * P4: 송금을 잠그고, 아직 REQUESTED이며 rejected가 여전히 마지막 단계일 때만 저장한다. 아니면 빈 값이다. 송금 상태는 그대로다.
+     * P5: 거절된 단계는 고치지 않는다. 재반환은 송금에 저장된 계좌가 아니라 누른 때의 주계좌로 가던 것이라 단계의 핀테크이용번호를 쓴다.
+     */
+    @Transactional
+    public Optional<TransferStep> acceptResend(TransferStep rejected) {
+        Transfer transfer = transferRepository.findByIdForUpdate(rejected.getTransferId()).orElseThrow();
+        if (transfer.getStatus() != TransferStatus.REQUESTED) {
+            return Optional.empty();
+        }
+        return stepRepository.findFirstByTransferIdOrderByIdDesc(transfer.getId())
+                .filter(last -> last.getId().equals(rejected.getId()) && last.getStatus() == TransferStepStatus.REJECTED)
+                .map(last -> saveStep(transfer, last.getType(), last.getSeq() + 1, last.getFintechUseNum()));
+    }
+
     private Optional<TransferStep> afterWithdraw(Transfer transfer, TransferResult result) {
         return switch (result.outcome()) {
             case SUCCEEDED -> {
@@ -107,11 +123,11 @@ public class TransferResultService {
                 changeStatus(transfer, TransferStatus.REQUESTED);
                 log.warn("입금이 거절돼 보낸 사람에게 반환함 transferId={} contractId={} bank_rsp_code={}",
                         transfer.getId(), transfer.getContractId(), result.bankRspCode());
-                // 입금 거절과 함께 저장한다. 반환 줄이 없는 거절 입금은 다시 보낼 입금으로 읽힌다(3.5.9)
+                // 입금 거절과 함께 저장한다. 반환 줄이 없는 거절 입금은 다시 보낼 입금으로 읽힌다(findResendable)
                 return Optional.of(saveStep(transfer, TransferStepType.RETURN, 1, transfer.getSenderFintechUseNum()));
             }
             case MAINTENANCE, NOT_RECEIVED -> {
-                // 다시 보내기는 3.5.9 · 3.6.8
+                // 1분 작업이 새 번호로 다시 보낸다(acceptResend)
                 changeStatus(transfer, TransferStatus.REQUESTED);
                 log.warn("입금이 은행에 들어가지 않음. 돈은 약정계좌에 있음 transferId={} contractId={} {}",
                         transfer.getId(), transfer.getContractId(), result.outcome());
@@ -121,7 +137,7 @@ public class TransferResultService {
         return Optional.empty();
     }
 
-    /** 반환은 자동으로 다시 하지 않는다. 다시 보낼지는 거절이면 운영자(INT-TR-08), 안 들어갔으면 1분 작업(3.5.9 · 3.6.8)이 정한다. */
+    /** 반환은 자동으로 다시 하지 않는다. 다시 보낼지는 거절이면 운영자(INT-TR-08), 안 들어갔으면 1분 작업(TransferRecoveryService)이 정한다. */
     private void afterReturn(Transfer transfer, TransferResult result) {
         switch (result.outcome()) {
             case SUCCEEDED -> fail(transfer, TransferFailureCode.DEPOSIT_REJECTED_RETURNED);

@@ -20,8 +20,14 @@ import com.br.trade.entity.TransferStepType;
 import com.br.trade.repository.TransferStepRepository;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -53,8 +60,12 @@ class TransferRecoveryTest {
     private static final String RECEIVER_NAME = "가짜받음";
     private static final String SENDER_FINTECH = "120202699999999999999901";
     private static final String RECEIVER_FINTECH = "120202699999999999999902";
+    /** 재반환을 누른 때의 주계좌 */
+    private static final String PRIMARY_FINTECH = "120202699999999999999903";
     private static final TransferAnswer SUCCESS = received("A0000", "000");
     private static final TransferAnswer REJECTED = received("A0002", "423");
+    private static final TransferAnswer NOT_FOUND = received("A0000", "813");
+    private static final TransferAnswer MAINTENANCE = received("A0002", "143");
     private static final TransferAnswer PROCESSING = received("A0001", "400");
     private static final TransferAnswer NO_RESPONSE = TransferAnswer.without(TransferDelivery.NO_RESPONSE);
 
@@ -90,7 +101,8 @@ class TransferRecoveryTest {
 
     @AfterEach
     void 로그에_이름과_핀테크이용번호가_없고_은행은_트랜잭션_밖에서_부르고_user는_안_부른다(CapturedOutput output) {
-        assertThat(output.getAll()).doesNotContain(SENDER_NAME, RECEIVER_NAME, SENDER_FINTECH, RECEIVER_FINTECH);
+        assertThat(output.getAll()).doesNotContain(SENDER_NAME, RECEIVER_NAME, SENDER_FINTECH, RECEIVER_FINTECH,
+                PRIMARY_FINTECH);
         assertThat(bankCallsInTransaction).hasValue(0);
         verifyNoInteractions(userClient);
     }
@@ -207,6 +219,133 @@ class TransferRecoveryTest {
         assertThat(steps()).isEqualTo(steps);
         assertThat(output.getAll().split("송금 상태", -1)).hasSize(statusLogs);
         verifyCalls(3, 0, 0);
+    }
+
+    @Test
+    void 조회에서_안_들어온_입금은_새_번호로_다시_보내_끝낸다() {
+        inquiryAnswers(NOT_FOUND);
+        depositAnswers(SUCCESS);
+        long id = depositing("UNKNOWN");
+
+        round();
+
+        assertThat(state(id)).isEqualTo(
+                "SUCCEEDED null | WITHDRAW 1 SUCCEEDED, DEPOSIT 1 REJECTED, DEPOSIT 2 SUCCEEDED");
+        verifyCalls(1, 1, 0);
+        verify(openBankingClient).deposit(eq("M202612345U000000001"), any(), eq(id), eq(RECEIVER_FINTECH), eq(1000L),
+                eq(7L), eq(SENDER_NAME));
+        assertThat(count("tb_otbx_evt_t")).isEqualTo(1);
+    }
+
+    @Test
+    void 조회에서_안_들어온_반환은_새_번호로_다시_반환한다() {
+        inquiryAnswers(NOT_FOUND);
+        returnAnswers(SUCCESS);
+        long id = returning("UNKNOWN", "UNKNOWN");
+
+        round();
+
+        assertThat(state(id)).isEqualTo("FAILED DEPOSIT_REJECTED_RETURNED"
+                + " | WITHDRAW 1 SUCCEEDED, DEPOSIT 1 REJECTED, RETURN 1 REJECTED, RETURN 2 SUCCEEDED");
+        verifyCalls(1, 0, 1);
+    }
+
+    @Test
+    void 계속_모름이면_여러_바퀴를_돌아도_이체를_보내지_않고_단계가_늘지_않는다() {
+        inquiryAnswers(PROCESSING, NO_RESPONSE);
+        long id = depositing("REQUESTED");
+
+        for (int i = 0; i < 5; i++) {
+            round();
+        }
+
+        assertThat(state(id)).isEqualTo("UNKNOWN null | WITHDRAW 1 SUCCEEDED, DEPOSIT 1 UNKNOWN");
+        verifyCalls(5, 0, 0);
+    }
+
+    @Test
+    void 점검이_이어지면_한_바퀴에_한_줄만_늘고_은행이_열리면_한_번만_더_보낸다() {
+        depositAnswers(MAINTENANCE, MAINTENANCE, SUCCESS);
+        long id = transfer("REQUESTED");
+        step(id, "WITHDRAW", 1, "SUCCEEDED");
+        step(id, "DEPOSIT", 1, "REJECTED");
+        List<Map<String, Object>> oldSteps = steps();
+
+        round();
+        String waiting = "REQUESTED null | WITHDRAW 1 SUCCEEDED, DEPOSIT 1 REJECTED, DEPOSIT 2 REJECTED";
+        assertThat(state(id)).isEqualTo(waiting);
+        round();
+        assertThat(state(id)).isEqualTo(waiting + ", DEPOSIT 3 REJECTED");
+        round();
+        round();
+
+        assertThat(state(id)).isEqualTo(waiting.replace("REQUESTED null", "SUCCEEDED null")
+                + ", DEPOSIT 3 REJECTED, DEPOSIT 4 SUCCEEDED");
+        // P5: 앞 단계는 그대로이고 번호는 모두 다르다
+        assertThat(steps().subList(0, 2)).isEqualTo(oldSteps);
+        assertThat(steps()).extracting(step -> step.get("bank_dlng_id")).doesNotHaveDuplicates();
+        verifyCalls(0, 3, 0);
+    }
+
+    @Test
+    void 안_들어간_재반환은_송금에_저장된_계좌가_아니라_재반환_단계의_계좌로_다시_보낸다() {
+        returnAnswers(SUCCESS);
+        long id = returning("REQUESTED", "REJECTED");
+        step(id, "RETURN", 2, "REJECTED", PRIMARY_FINTECH, Instant.now());
+
+        round();
+
+        assertThat(state(id)).startsWith("FAILED DEPOSIT_REJECTED_RETURNED").endsWith("RETURN 3 SUCCEEDED");
+        verifyCalls(0, 0, 1);
+        verify(openBankingClient).returnToSender(any(), any(), eq(id), eq(PRIMARY_FINTECH), eq(1000L), eq(7L), any());
+    }
+
+    @Test
+    void 두_대가_동시에_다시_보내도_새_단계_한_줄이고_은행은_한_번만_부른다() throws Exception {
+        depositAnswers(MAINTENANCE);
+        long id = transfer("REQUESTED");
+        step(id, "WITHDRAW", 1, "SUCCEEDED");
+        step(id, "DEPOSIT", 1, "REJECTED");
+        TransferStep rejected = stepRepository.findResendable().getFirst();
+        CyclicBarrier together = new CyclicBarrier(2);
+
+        try (ExecutorService servers = Executors.newFixedThreadPool(2)) {
+            List<Future<?>> calls = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                calls.add(servers.submit(() -> {
+                    together.await(30, TimeUnit.SECONDS);
+                    recoveryService.resend(rejected);
+                    return null;
+                }));
+            }
+            for (Future<?> call : calls) {
+                call.get(30, TimeUnit.SECONDS);
+            }
+        }
+
+        assertThat(state(id)).isEqualTo(
+                "REQUESTED null | WITHDRAW 1 SUCCEEDED, DEPOSIT 1 REJECTED, DEPOSIT 2 REJECTED");
+        verifyCalls(0, 1, 0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UNKNOWN", "SUCCEEDED", "FAILED", "RETURN_HELD"})
+    void 그_사이_송금_상태가_바뀌었으면_다시_보내지_않는다(String changed) {
+        long id = returning("REQUESTED", "REJECTED");
+        TransferStep rejected = stepRepository.findResendable().getFirst();
+        jdbcClient.sql("UPDATE tb_rmt_t SET stts_cd = ?").param(changed).update();
+        String before = state(id);
+
+        recoveryService.resend(rejected);
+
+        assertThat(state(id)).isEqualTo(before);
+        verifyNoInteractions(openBankingClient);
+    }
+
+    /** 1분 작업 한 바퀴. */
+    private void round() {
+        confirmAll();
+        stepRepository.findResendable().forEach(recoveryService::resend);
     }
 
     private void confirmAll() {
