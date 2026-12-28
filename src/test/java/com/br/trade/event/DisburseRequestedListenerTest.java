@@ -52,7 +52,8 @@ import org.testcontainers.mariadb.MariaDBContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /** 진짜 Kafka로 EVT-02를 보내 끝까지 본다. 은행(오픈뱅킹)만 가짜다. 테스트마다 다른 계약 번호를 쓴다. */
-@SpringBootTest(properties = "spring.kafka.listener.auto-startup=true")
+@SpringBootTest(properties = {"DISBURSE_LISTENER_ENABLED=true",
+        "OPENBANKING_BASE_URL=http://localhost:9999", "OPENBANKING_API_KEY=fake-test-key-0000"})
 @ExtendWith(OutputCaptureExtension.class)
 @Testcontainers
 class DisburseRequestedListenerTest {

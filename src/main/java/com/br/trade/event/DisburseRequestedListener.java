@@ -1,10 +1,11 @@
 package com.br.trade.event;
 
+import com.br.trade.config.OpenBankingProperties;
 import com.br.trade.dto.transfer.TransferDisburseRequest;
 import com.br.trade.service.TransferSendService;
 import com.br.trade.service.TransferService;
-import lombok.RequiredArgsConstructor;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -14,14 +15,27 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * EVT-02를 받아 대여 송금을 접수하고 이체를 보낸다.
  * 트랜잭션을 붙이지 않는다. 접수가 커밋된 뒤, 트랜잭션 밖에서 은행을 부른다(P1).
+ * 기본은 꺼져 있다. 이유와 켜는 때는 application.yaml에 있다.
  */
 @Component
-@RequiredArgsConstructor
+@ConditionalOnProperty(name = "br.transfer.disburse-listener-enabled", havingValue = "true")
 public class DisburseRequestedListener {
 
     private final TransferService transferService;
     private final TransferSendService transferSendService;
     private final JsonMapper jsonMapper;
+
+    /** 주소나 키 없이 받으면 모든 송금이 모름으로 남으므로 시작을 멈춘다. */
+    public DisburseRequestedListener(TransferService transferService, TransferSendService transferSendService,
+                                     JsonMapper jsonMapper, OpenBankingProperties properties) {
+        if (!StringUtils.hasText(properties.baseUrl()) || !StringUtils.hasText(properties.apiKey())) {
+            throw new IllegalStateException("br.transfer.disburse-listener-enabled(DISBURSE_LISTENER_ENABLED)를 켜려면"
+                    + " OPENBANKING_BASE_URL과 OPENBANKING_API_KEY가 모두 있어야 합니다.");
+        }
+        this.transferService = transferService;
+        this.transferSendService = transferSendService;
+        this.jsonMapper = jsonMapper;
+    }
 
     @KafkaListener(topics = DisburseRequestedEvent.TOPIC)
     public void on(ConsumerRecord<String, String> record) {
