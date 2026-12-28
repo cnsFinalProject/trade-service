@@ -3,6 +3,8 @@ package com.br.trade.repository;
 import com.br.trade.entity.TransferStep;
 import com.br.trade.entity.TransferStepStatus;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.Set;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -35,4 +37,8 @@ public interface TransferStepRepository extends JpaRepository<TransferStep, Long
                and :to <> com.br.trade.entity.TransferStepStatus.REQUESTED
             """)
     int finish(long id, TransferStepStatus to, Instant completedAt, String actor);
+
+    /** 준 거래번호 중 바로바로가 보낸 것(송금 단계에 있는 것)만. */
+    @Query("select s.bankTranId from TransferStep s where s.bankTranId in :bankTranIds")
+    Set<String> findExistingBankTranIds(Collection<String> bankTranIds);
 }
