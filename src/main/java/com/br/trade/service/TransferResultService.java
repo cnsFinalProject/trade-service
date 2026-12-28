@@ -28,7 +28,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 은행에 보낸 단계의 결과를 저장하고 송금을 다음으로 넘긴다. 은행은 부르지 않는다. 이름 · 핀테크이용번호는 로그에 남기지 않는다. */
+/** 은행에 보낸 단계의 결과를 저장하고 송금을 다음 단계로 넘긴다. 반환 보류의 재반환 접수도 여기서 한다. 은행은 부르지 않는다. 이름 · 핀테크이용번호는 로그에 남기지 않는다. */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -36,7 +36,7 @@ public class TransferResultService {
 
     /** 대여 송금이 만드는 첫 일정의 계약 버전. */
     private static final int FIRST_CONTRACT_VERSION = 1;
-    /** 결과를 저장할 수 있는 송금 상태. 끝났거나 반환 보류인 송금은 바꾸지 않는다. */
+    /** 결과를 저장할 수 있는 송금 상태. 끝났거나 반환 보류인 송금은 바꾸지 않는다. 반환 보류에서 나가는 길은 acceptReturnRetry 하나다. */
     private static final List<TransferStatus> IN_PROGRESS = List.of(TransferStatus.REQUESTED, TransferStatus.UNKNOWN);
 
     private final TransferRepository transferRepository;
@@ -70,11 +70,24 @@ public class TransferResultService {
         };
     }
 
+    /**
+     * INT-TR-08: 반환 보류인 송금의 새 반환 단계를 저장하고 돌려준다. 은행은 이 트랜잭션이 커밋된 뒤에 부른다(P1).
+     * P4: 송금을 잠그고 RETURN_HELD일 때만 바꾼다. 아니면 409다. 앱에 계속 「확인 중」으로 보여야 해서 REQUESTED가 아니라 UNKNOWN이다.
+     * P5: 송금에 저장된 보낸 사람의 핀테크이용번호와 거절된 반환 단계는 고치지 않는다.
+     */
+    @Transactional
+    public TransferStep acceptReturnRetry(long transferId, String fintechUseNum) {
+        Transfer transfer = transferRepository.findByIdForUpdate(transferId).orElseThrow();
+        requireChanged(transfer, TransferStatus.UNKNOWN, transferRepository.changeStatus(
+                transferId, List.of(TransferStatus.RETURN_HELD), TransferStatus.UNKNOWN, Auditor.current()));
+        return saveStep(transfer, TransferStepType.RETURN, stepRepository.findLastReturnSeq(transferId) + 1, fintechUseNum);
+    }
+
     private Optional<TransferStep> afterWithdraw(Transfer transfer, TransferResult result) {
         return switch (result.outcome()) {
             case SUCCEEDED -> {
                 changeStatus(transfer, TransferStatus.REQUESTED);
-                yield Optional.of(saveStep(transfer, TransferStepType.DEPOSIT, transfer.getReceiverFintechUseNum()));
+                yield Optional.of(saveStep(transfer, TransferStepType.DEPOSIT, 1, transfer.getReceiverFintechUseNum()));
             }
             case REJECTED, MAINTENANCE, NOT_RECEIVED -> {
                 fail(transfer, withdrawFailureCode(result));
@@ -95,7 +108,7 @@ public class TransferResultService {
                 log.warn("입금이 거절돼 보낸 사람에게 반환함 transferId={} contractId={} bank_rsp_code={}",
                         transfer.getId(), transfer.getContractId(), result.bankRspCode());
                 // 입금 거절과 함께 저장한다. 반환 줄이 없는 거절 입금은 다시 보낼 입금으로 읽힌다(3.5.9)
-                return Optional.of(saveStep(transfer, TransferStepType.RETURN, transfer.getSenderFintechUseNum()));
+                return Optional.of(saveStep(transfer, TransferStepType.RETURN, 1, transfer.getSenderFintechUseNum()));
             }
             case MAINTENANCE, NOT_RECEIVED -> {
                 // 다시 보내기는 3.5.9 · 3.6.8
@@ -108,7 +121,7 @@ public class TransferResultService {
         return Optional.empty();
     }
 
-    /** 반환은 자동으로 다시 하지 않는다. 다시 보낼지는 거절이면 운영자(3.6.7), 안 들어갔으면 1분 작업(3.5.9 · 3.6.8)이 정한다. */
+    /** 반환은 자동으로 다시 하지 않는다. 다시 보낼지는 거절이면 운영자(INT-TR-08), 안 들어갔으면 1분 작업(3.5.9 · 3.6.8)이 정한다. */
     private void afterReturn(Transfer transfer, TransferResult result) {
         switch (result.outcome()) {
             case SUCCEEDED -> fail(transfer, TransferFailureCode.DEPOSIT_REJECTED_RETURNED);
@@ -127,11 +140,11 @@ public class TransferResultService {
     }
 
     /** P1: 이어서 보낼 단계를 은행을 부르기 전에 저장한다. */
-    private TransferStep saveStep(Transfer transfer, TransferStepType type, String fintechUseNum) {
+    private TransferStep saveStep(Transfer transfer, TransferStepType type, int seq, String fintechUseNum) {
         return stepRepository.save(TransferStep.builder()
                 .transferId(transfer.getId())
                 .type(type)
-                .seq(1)
+                .seq(seq)
                 .bankTranId(bankTranIdGenerator.next())
                 .fintechUseNum(fintechUseNum)
                 .amount(transfer.getAmount())
