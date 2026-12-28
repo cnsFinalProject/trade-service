@@ -2,10 +2,12 @@ package com.br.trade.repository;
 
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferFailureCode;
+import com.br.trade.entity.TransferKind;
 import com.br.trade.entity.TransferStatus;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -72,4 +74,29 @@ public interface TransferRepository extends JpaRepository<Transfer, Long> {
                                 com.br.trade.entity.TransferStatus.UNKNOWN)
             """)
     int settle(long id, TransferStatus to, TransferFailureCode failureCode, Instant completedAt, String actor);
+
+    /** 반환 보류인 송금 중 마지막 반환이 from이거나 그 뒤에 거절된 것. 오래 멈춘 것부터 준다. */
+    @Query("""
+            select t.id as transferId, t.requestNo as requestNo, t.kind as kind, s.updatedAt as since
+              from Transfer t join TransferStep s on s.transferId = t.id
+             where t.status = com.br.trade.entity.TransferStatus.RETURN_HELD
+               and s.type = com.br.trade.entity.TransferStepType.RETURN
+               and s.seq = (select max(r.seq) from TransferStep r
+                             where r.transferId = t.id and r.type = com.br.trade.entity.TransferStepType.RETURN)
+               and s.updatedAt >= :from
+             order by s.updatedAt, t.id
+            """)
+    List<HeldReturn> findHeldReturns(Instant from);
+
+    interface HeldReturn {
+
+        long getTransferId();
+
+        String getRequestNo();
+
+        TransferKind getKind();
+
+        /** 마지막 반환이 거절로 저장된 시각(단계의 수정 시각) */
+        Instant getSince();
+    }
 }
