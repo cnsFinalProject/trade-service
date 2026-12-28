@@ -23,7 +23,7 @@ public class TransferSendService {
 
     /**
      * 이미 커밋된 단계를 보내고, 결과를 저장한 뒤 이어지는 단계가 있으면 계속 보낸다. 단계마다 한 번만 보낸다(P2).
-     * 예상하지 못한 예외에도 은행을 다시 부르지 않는다. 남은 단계는 1분 작업(3.5.9)이 결과조회로 이어 간다.
+     * 예상하지 못한 예외에도 은행을 다시 부르지 않는다. 남은 단계는 1분 작업(TransferRecoveryScheduler)이 결과조회로 이어 간다.
      */
     public void send(TransferStep first) {
         TransferStep step = first;

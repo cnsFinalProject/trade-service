@@ -15,6 +15,11 @@ spring:
       max-poll-records: 10
   jpa:
     open-in-view: false
+  task:
+    scheduling:
+      pool:
+        # 기본은 1개라 확인 중 송금 정리가 은행을 기다리는 동안 이벤트 발행(OutboxRelay)과 상환 점검이 함께 멈춘다
+        size: 3
   cloud:
     openfeign:
       client:
@@ -37,8 +42,10 @@ br:
   transfer:
     # 회원의 하루(한국 날짜) 출금 한도, 원. 모의 오픈뱅킹의 openbanking.withdraw-daily-limit과 같은 값이어야 한다
     withdraw-daily-limit: 10000000
-    # 대여 송금 이벤트(disburse-requested) 받기. 결과조회와 다시 보내기(3.5.9)가 들어간 뒤 켠다.
-    # 그전에는 중단되거나 결과를 모르는 송금을 이어 갈 수 없다. 반환까지 거절된 송금은 운영자가 다시 반환한다(INT-TR-08).
+    # 확인 중 송금 정리(F-TR-23)를 하는 간격, cron. 기본은 매분 0초이고 "-"이면 끈다
+    recovery-cron: "0 * * * * *"
+    # 대여 송금 이벤트(disburse-requested) 받기. 결과조회와 다시 보내기는 들어갔고, contract가 송금 결과(EVT-03)를 받을 준비가 되면 켠다.
+    # 반환까지 거절된 송금은 운영자가 다시 반환한다(INT-TR-08).
     # 켤 때는 위 오픈뱅킹 주소 · 키가 있어야 한다
     disburse-listener-enabled: ${DISBURSE_LISTENER_ENABLED:false}
   # user 내부 API 주소. 이름과 기본값은 gateway와 같다

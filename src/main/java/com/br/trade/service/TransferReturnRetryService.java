@@ -49,7 +49,7 @@ public class TransferReturnRetryService {
         try {
             applicationTaskExecutor.execute(() -> transferSendService.send(step));
         } catch (RuntimeException e) {
-            // 이미 커밋돼 접수된 것이라 실패로 답하지 않는다. 남은 단계는 1분 작업(3.5.9)이 이어 간다
+            // 이미 커밋돼 접수된 것이라 실패로 답하지 않는다. 남은 단계는 1분 작업(TransferRecoveryScheduler)이 이어 간다
             log.error("재반환을 접수했지만 은행에 보내는 일을 맡기지 못함 transferId={} stepId={} {}",
                     transferId, step.getId(), e.getClass().getSimpleName());
         }

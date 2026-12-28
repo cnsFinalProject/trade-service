@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -18,6 +19,8 @@ import com.br.trade.dto.openbanking.TransferDelivery;
 import com.br.trade.entity.TransferStep;
 import com.br.trade.entity.TransferStepType;
 import com.br.trade.repository.TransferStepRepository;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -29,6 +32,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -73,6 +77,8 @@ class TransferRecoveryTest {
     @ServiceConnection
     static MariaDBContainer mariaDb = new MariaDBContainer(DockerImageName.parse("mariadb:11.4"));
 
+    @Autowired
+    TransferRecoveryScheduler scheduler;
     @Autowired
     TransferRecoveryService recoveryService;
     @Autowired
@@ -342,10 +348,73 @@ class TransferRecoveryTest {
         verifyNoInteractions(openBankingClient);
     }
 
+    @Test
+    void 한_건이_예외로_끝나도_다음_건을_처리하고_예외_문장은_남기지_않는다(CapturedOutput output) {
+        long broken = depositing("UNKNOWN");
+        long next = depositing("UNKNOWN");
+        when(openBankingClient.inquireResult(any(), any(), any(), anyLong()))
+                .thenThrow(new IllegalStateException("가짜 예외 문장")).thenReturn(SUCCESS);
+
+        round();
+
+        assertThat(state(broken)).startsWith("UNKNOWN null");
+        assertThat(state(next)).startsWith("SUCCEEDED null");
+        assertThat(output.getAll())
+                .containsPattern("ERROR .*TransferRecoveryScheduler .*transferId=" + broken + " IllegalStateException")
+                .doesNotContain("가짜 예외 문장");
+    }
+
+    @Test
+    void 시작한_지_8분이_되면_새_건을_시작하지_않고_다음_바퀴에_맡긴다() {
+        long first = depositing("UNKNOWN");
+        long second = depositing("UNKNOWN");
+        long waiting = returning("REQUESTED", "REJECTED");
+        AtomicReference<Instant> now = new AtomicReference<>(Instant.now());
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(call -> now.get());
+        when(openBankingClient.inquireResult(any(), any(), any(), anyLong())).thenAnswer(call -> {
+            now.updateAndGet(time -> time.plus(Duration.ofMinutes(8)));
+            return SUCCESS;
+        });
+        returnAnswers(SUCCESS);
+
+        scheduler.run(clock);
+
+        assertThat(state(first)).startsWith("SUCCEEDED");
+        assertThat(state(second)).startsWith("UNKNOWN");
+        assertThat(state(waiting)).startsWith("REQUESTED");
+        verifyCalls(1, 0, 0);
+
+        round();
+
+        assertThat(state(second)).startsWith("SUCCEEDED");
+        assertThat(state(waiting)).startsWith("FAILED DEPOSIT_REJECTED_RETURNED");
+    }
+
+    @Test
+    void 다른_서버가_돌고_있으면_돌지_않고_끝나면_돈다() {
+        inquiryAnswers(SUCCESS);
+        long id = depositing("UNKNOWN");
+        jdbcClient.sql("DELETE FROM shedlock WHERE name = 'transfer-recovery'").update();
+        jdbcClient.sql("""
+                INSERT INTO shedlock (name, lock_until, locked_at, locked_by)
+                VALUES ('transfer-recovery', UTC_TIMESTAMP(3) + INTERVAL 5 MINUTE, UTC_TIMESTAMP(3), 'other')""").update();
+
+        scheduler.run();
+        verifyNoInteractions(openBankingClient);
+
+        jdbcClient.sql("DELETE FROM shedlock WHERE name = 'transfer-recovery'").update();
+        // ShedLock은 만든 줄을 기억해 다시 만들지 않으므로, 끝난 잠금 줄로 되돌린다
+        jdbcClient.sql("""
+                INSERT INTO shedlock (name, lock_until, locked_at, locked_by)
+                VALUES ('transfer-recovery', UTC_TIMESTAMP(3) - INTERVAL 1 SECOND, UTC_TIMESTAMP(3), 'other')""").update();
+        scheduler.run();
+        assertThat(state(id)).startsWith("SUCCEEDED");
+    }
+
     /** 1분 작업 한 바퀴. */
     private void round() {
-        confirmAll();
-        stepRepository.findResendable().forEach(recoveryService::resend);
+        scheduler.run(Clock.systemUTC());
     }
 
     private void confirmAll() {
