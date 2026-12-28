@@ -1,6 +1,8 @@
 package com.br.trade.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mockingDetails;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -18,14 +20,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -40,9 +46,11 @@ class InstallmentInternalControllerTest {
 
     private static final long CONTRACT_ID = 10L;
 
+    /** 기본 격리 수준을 일부러 낮춘다. MariaDB 기본값(REPEATABLE READ)이면 코드에 격리 수준이 없어도 통과한다. */
     @Container
     @ServiceConnection
-    static MariaDBContainer mariaDb = new MariaDBContainer(DockerImageName.parse("mariadb:11.4"));
+    static MariaDBContainer mariaDb = new MariaDBContainer(DockerImageName.parse("mariadb:11.4"))
+            .withCommand("--transaction-isolation=READ-COMMITTED");
 
     @Autowired
     MockMvc mockMvc;
@@ -54,6 +62,8 @@ class InstallmentInternalControllerTest {
     TransactionTemplate transactionTemplate;
     @Autowired
     JdbcClient jdbcClient;
+    @MockitoSpyBean
+    TransferRepository transferRepositorySpy;
 
     @BeforeEach
     void setUp() {
@@ -115,6 +125,32 @@ class InstallmentInternalControllerTest {
         call(CONTRACT_ID).andExpect(status().isOk()).andExpect(jsonPath("$.pendingRepayment").isEmpty());
     }
 
+    @Test
+    void 두_조회_사이에_갚기가_끝나도_앞_시점의_회차와_갚기를_같이_준다() throws Exception {
+        insertInstallment(CONTRACT_ID, 1, 1, "1", 1000, "SCHEDULED");
+        long installmentId = installmentId("1");
+        saveTransfer(TransferKind.REPAY, installmentId, TransferStatus.REQUESTED);
+        TransactionTemplate otherTransaction = new TransactionTemplate(transactionTemplate.getTransactionManager(),
+                new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        // 리포지토리는 인터페이스라 callRealMethod를 못 쓴다. spy의 기본 동작이 진짜 조회다
+        Answer<?> realFind = mockingDetails(transferRepositorySpy).getMockCreationSettings().getDefaultAnswer();
+        doAnswer(find -> {
+            otherTransaction.executeWithoutResult(tx -> finishRepayment(installmentId));
+            return realFind.answer(find);
+        }).doAnswer(realFind).when(transferRepositorySpy).findPendingRepayment(CONTRACT_ID);
+
+        call(CONTRACT_ID).andExpect(status().isOk())
+                .andExpect(jsonPath("$.remaining").value(1000))
+                .andExpect(jsonPath("$.items[0].installmentId").value(installmentId))
+                .andExpect(jsonPath("$.items[0].status").value("SCHEDULED"))
+                .andExpect(jsonPath("$.pendingRepayment.installmentId").value(installmentId))
+                .andExpect(jsonPath("$.pendingRepayment.status").value("REQUESTED"));
+
+        call(CONTRACT_ID).andExpect(status().isOk())
+                .andExpect(content().json("{\"remaining\": 0, \"items\": [], \"pendingRepayment\": null}",
+                        JsonCompareMode.STRICT));
+    }
+
     @ParameterizedTest
     @EnumSource(value = TransferStatus.class, names = {"REQUESTED", "UNKNOWN", "RETURN_HELD"})
     void 진행_중인_대여_송금은_갚기로_나오지_않는다(TransferStatus status) throws Exception {
@@ -141,6 +177,15 @@ class InstallmentInternalControllerTest {
     private ResultActions call(long contractId) throws Exception {
         return mockMvc.perform(get("/internal/contracts/{contractId}/installments/remaining", contractId)
                 .header("X-Service-Token", "test-service-token"));
+    }
+
+    private void finishRepayment(long installmentId) {
+        long transferId = jdbcClient.sql("select sn from tb_rmt_t where inst_sn = ?").param(installmentId)
+                .query(Long.class).single();
+        assertThat(transferRepository.changeStatus(transferId, List.of(TransferStatus.REQUESTED),
+                TransferStatus.SUCCEEDED, "SVC:trade-service")).isEqualTo(1);
+        assertThat(jdbcClient.sql("update tb_rpmt_inst_d set stts_cd = 'PAID', pay_prn_amt = prn_clm_amt where sn = ?")
+                .param(installmentId).update()).isEqualTo(1);
     }
 
     private void insertInstallment(long contractId, int version, int no, String label, long principal, String status) {
