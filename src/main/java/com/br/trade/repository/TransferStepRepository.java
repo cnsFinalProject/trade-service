@@ -38,6 +38,14 @@ public interface TransferStepRepository extends JpaRepository<TransferStep, Long
             """)
     int finish(long id, TransferStepStatus to, Instant completedAt, String actor);
 
+    /** 송금의 마지막 반환 차례. 반환이 없으면 0이다. */
+    @Query("""
+            select coalesce(max(s.seq), 0) from TransferStep s
+             where s.transferId = :transferId
+               and s.type = com.br.trade.entity.TransferStepType.RETURN
+            """)
+    int findLastReturnSeq(long transferId);
+
     /** 준 거래번호 중 바로바로가 보낸 것(송금 단계에 있는 것)만. */
     @Query("select s.bankTranId from TransferStep s where s.bankTranId in :bankTranIds")
     Set<String> findExistingBankTranIds(Collection<String> bankTranIds);
