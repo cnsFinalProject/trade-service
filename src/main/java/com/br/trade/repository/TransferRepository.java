@@ -4,6 +4,7 @@ import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferFailureCode;
 import com.br.trade.entity.TransferKind;
 import com.br.trade.entity.TransferStatus;
+import com.br.trade.entity.TransferStepType;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Collection;
@@ -87,6 +88,54 @@ public interface TransferRepository extends JpaRepository<Transfer, Long> {
              order by s.updatedAt, t.id
             """)
     List<HeldReturn> findHeldReturns(Instant from);
+
+    /**
+     * 진행 중인 송금 중 from이거나 그 뒤, before보다 먼저 멈추기 시작한 것. 오래 멈춘 것부터 준다. 알람과 INT-TR-06이 함께 쓴다.
+     * 멈추기 시작한 때(f)는 지금 단계(l)와 같은 종류를 처음 보낸 때다. 다시 보내 새 단계가 생겨도 새로 세지 않는다.
+     * 운영자가 다시 누른 재반환(등록자 OPTR:)은 마지막으로 누른 때부터 센다.
+     */
+    @Query("""
+            select t.id as transferId, t.requestNo as requestNo, t.kind as kind, t.contractId as contractId,
+                   l.id as lastStepId, l.type as stepType, f.requestedAt as since,
+                   (select count(a) from TransferStep a
+                     where a.transferId = t.id and a.type = l.type and a.id >= f.id
+                       and a.alertedAt is not null) as alertCount
+              from Transfer t
+              join TransferStep l on l.transferId = t.id
+              join TransferStep f on f.transferId = t.id
+             where t.status in (com.br.trade.entity.TransferStatus.REQUESTED,
+                                com.br.trade.entity.TransferStatus.UNKNOWN)
+               and l.id = (select max(s.id) from TransferStep s where s.transferId = t.id)
+               and f.id = coalesce(
+                       (select max(o.id) from TransferStep o
+                         where o.transferId = t.id and o.type = l.type and o.createdBy like 'OPTR:%'),
+                       (select o.id from TransferStep o
+                         where o.transferId = t.id and o.type = l.type and o.seq = 1))
+               and f.requestedAt >= :from
+               and f.requestedAt < :before
+             order by f.requestedAt, t.id
+            """)
+    List<DelayedTransfer> findDelayed(Instant from, Instant before);
+
+    interface DelayedTransfer {
+
+        long getTransferId();
+
+        String getRequestNo();
+
+        TransferKind getKind();
+
+        long getContractId();
+
+        long getLastStepId();
+
+        TransferStepType getStepType();
+
+        Instant getSince();
+
+        /** since 뒤에 보낸 같은 종류의 단계 중 이미 운영자에게 알린 것의 수 */
+        long getAlertCount();
+    }
 
     interface HeldReturn {
 

@@ -22,6 +22,7 @@ import com.br.trade.repository.TransferStepRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -81,6 +82,8 @@ class TransferRecoveryTest {
     TransferRecoveryScheduler scheduler;
     @Autowired
     TransferRecoveryService recoveryService;
+    @Autowired
+    TransferResultService resultService;
     @Autowired
     TransferStepRepository stepRepository;
     @Autowired
@@ -410,6 +413,96 @@ class TransferRecoveryTest {
                 VALUES ('transfer-recovery', UTC_TIMESTAMP(3) - INTERVAL 1 SECOND, UTC_TIMESTAMP(3), 'other')""").update();
         scheduler.run();
         assertThat(state(id)).startsWith("SUCCEEDED");
+    }
+
+    @Test
+    void 딱_30분은_알리지_않고_1밀리초라도_넘으면_알린다(CapturedOutput output) {
+        inquiryAnswers(PROCESSING);
+        Instant since = Instant.parse("2026-12-28T01:00:00.123Z");
+        long id = transfer("UNKNOWN");
+        step(id, "WITHDRAW", 1, "UNKNOWN", SENDER_FINTECH, since);
+
+        runAt(since.plus(Duration.ofMinutes(30)));
+        assertThat(alarms(output, id)).isZero();
+
+        runAt(since.plus(Duration.ofMinutes(30)).plusMillis(1));
+        assertThat(alarms(output, id)).isEqualTo(1);
+        assertThat(output.getAll()).contains("contractId=1 WITHDRAW since=2026-12-28T01:00:00.123Z");
+    }
+
+    @Test
+    void 다섯_바퀴를_돌아도_다시_보내_새_단계가_생겨도_알람은_한_번이다(CapturedOutput output) {
+        inquiryAnswers(PROCESSING);
+        depositAnswers(MAINTENANCE);
+        Instant since = Instant.now().minus(Duration.ofMinutes(31));
+        long unknown = transfer("UNKNOWN");
+        step(unknown, "WITHDRAW", 1, "UNKNOWN", SENDER_FINTECH, since);
+        long resending = transfer("REQUESTED");
+        step(resending, "WITHDRAW", 1, "SUCCEEDED", SENDER_FINTECH, since);
+        step(resending, "DEPOSIT", 1, "REJECTED", RECEIVER_FINTECH, since);
+
+        for (int i = 0; i < 5; i++) {
+            round();
+        }
+
+        assertThat(state(resending)).endsWith("DEPOSIT 6 REJECTED");
+        assertThat(alarms(output, unknown)).isEqualTo(1);
+        assertThat(alarms(output, resending)).isEqualTo(1);
+    }
+
+    @Test
+    void 지금_단계_종류를_처음_보낸_때부터_센다(CapturedOutput output) {
+        inquiryAnswers(PROCESSING);
+        Instant now = Instant.now();
+        long id = transfer("UNKNOWN");
+        step(id, "WITHDRAW", 1, "SUCCEEDED", SENDER_FINTECH, now.minus(Duration.ofMinutes(50)));
+        step(id, "DEPOSIT", 1, "UNKNOWN", RECEIVER_FINTECH, now.minus(Duration.ofMinutes(10)));
+
+        runAt(now);
+
+        assertThat(alarms(output, id)).isZero();
+    }
+
+    @Test
+    void 재반환을_누르면_그때부터_30분을_새로_세고_다시_한_번_알린다(CapturedOutput output) {
+        inquiryAnswers(NOT_FOUND, PROCESSING);
+        returnAnswers(NO_RESPONSE);
+        Instant retriedAt = Instant.now().minus(Duration.ofMinutes(20)).truncatedTo(ChronoUnit.MILLIS);
+        long id = transfer("UNKNOWN");
+        step(id, "WITHDRAW", 1, "SUCCEEDED", SENDER_FINTECH, retriedAt.minusSeconds(7200));
+        step(id, "DEPOSIT", 1, "REJECTED", RECEIVER_FINTECH, retriedAt.minusSeconds(7200));
+        step(id, "RETURN", 1, "REJECTED", SENDER_FINTECH, retriedAt.minusSeconds(7200));
+        jdbcClient.sql("UPDATE tb_rmt_stp_d SET optr_noti_dt = dmnd_dt WHERE stp_type_cd = 'RETURN'").update();
+        String retried = step(id, "RETURN", 2, "UNKNOWN", PRIMARY_FINTECH, retriedAt);
+        jdbcClient.sql("UPDATE tb_rmt_stp_d SET frst_rgtr_id = 'OPTR:5' WHERE bank_dlng_id = ?").param(retried).update();
+
+        runAt(retriedAt.plus(Duration.ofMinutes(30)));
+        assertThat(state(id)).endsWith("RETURN 2 REJECTED, RETURN 3 UNKNOWN"); // 서비스가 다시 보낸 것은 새로 세지 않는다
+        assertThat(alarms(output, id)).isZero();
+
+        for (int i = 1; i <= 3; i++) {
+            runAt(retriedAt.plus(Duration.ofMinutes(30)).plusMillis(i));
+        }
+        assertThat(alarms(output, id)).isEqualTo(1);
+    }
+
+    @Test
+    void 두_대가_같은_단계를_알리려_하면_먼저_저장한_쪽만_알린다() {
+        long id = depositing("UNKNOWN");
+        long stepId = stepRepository.findFirstByTransferIdOrderByIdDesc(id).orElseThrow().getId();
+
+        assertThat(resultService.markAlerted(stepId, Instant.now())).isTrue();
+        assertThat(resultService.markAlerted(stepId, Instant.now())).isFalse();
+    }
+
+    private void runAt(Instant now) {
+        scheduler.run(Clock.fixed(now, ZoneOffset.UTC));
+    }
+
+    private static long alarms(CapturedOutput output, long transferId) {
+        return output.getAll().lines()
+                .filter(line -> line.contains("ERROR") && line.contains("30분 넘게 확인 중 transferId=" + transferId + " "))
+                .count();
     }
 
     /** 1분 작업 한 바퀴. */

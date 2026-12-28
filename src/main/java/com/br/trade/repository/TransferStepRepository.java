@@ -80,6 +80,16 @@ public interface TransferStepRepository extends JpaRepository<TransferStep, Long
     /** 송금의 마지막 단계. */
     Optional<TransferStep> findFirstByTransferIdOrderByIdDesc(long transferId);
 
+    /** P4: 아직 알리지 않은 단계에만 알린 시각을 넣고 바뀐 줄 수를 돌려준다. actor는 Auditor.current(), 수정 시각은 DB가 채운다. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update TransferStep s
+               set s.alertedAt = :alertedAt, s.updatedBy = :actor
+             where s.id = :id
+               and s.alertedAt is null
+            """)
+    int markAlerted(long id, Instant alertedAt, String actor);
+
     /** 준 거래번호 중 바로바로가 보낸 것(송금 단계에 있는 것)만. */
     @Query("select s.bankTranId from TransferStep s where s.bankTranId in :bankTranIds")
     Set<String> findExistingBankTranIds(Collection<String> bankTranIds);

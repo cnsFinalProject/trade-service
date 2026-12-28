@@ -39,6 +39,8 @@ public class TransferRecoveryScheduler {
         Instant deadline = start.plus(MAX_RUN);
         forEach(stepRepository.findUnconfirmed(start.minus(UNCONFIRMED_AFTER)), recoveryService::confirm, clock, deadline);
         forEach(stepRepository.findResendable(), recoveryService::resend, clock, deadline);
+        // 은행을 부르지 않아 짧다. 8분을 넘긴 바퀴에서도 알린다
+        recoveryService.alertDelayed(clock.instant());
     }
 
     private static void forEach(List<TransferStep> steps, Consumer<TransferStep> work, Clock clock, Instant deadline) {

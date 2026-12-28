@@ -6,6 +6,10 @@ import com.br.trade.dto.openbanking.TransferOutcome;
 import com.br.trade.dto.openbanking.TransferResult;
 import com.br.trade.entity.TransferStep;
 import com.br.trade.entity.TransferStepStatus;
+import com.br.trade.repository.TransferRepository;
+import com.br.trade.repository.TransferRepository.DelayedTransfer;
+import java.time.Duration;
+import java.time.Instant;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -20,6 +24,10 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class TransferRecoveryService {
 
+    /** 멈춘 지 이보다 오래되면 늦어진 송금이다. 딱 30분은 아니다. */
+    static final Duration DELAYED_AFTER = Duration.ofMinutes(30);
+
+    private final TransferRepository transferRepository;
     private final OpenBankingClient openBankingClient;
     private final ResultClassifier resultClassifier;
     private final TransferResultService transferResultService;
@@ -46,5 +54,20 @@ public class TransferRecoveryService {
                     step.getTransferId(), step.getId(), step.getType(), step.getSeq());
             transferSendService.send(step);
         });
+    }
+
+    /** 늦어진 송금마다 운영자 알람(ERROR 로그)을 한 번만 남긴다. 저장이 커밋된 뒤에 남겨, 되돌려진 알람이 나가지 않게 한다. */
+    public void alertDelayed(Instant now) {
+        for (DelayedTransfer delayed : transferRepository.findDelayed(Instant.EPOCH, now.minus(DELAYED_AFTER))) {
+            try {
+                if (delayed.getAlertCount() == 0 && transferResultService.markAlerted(delayed.getLastStepId(), now)) {
+                    log.error("송금이 30분 넘게 확인 중 transferId={} contractId={} {} since={}",
+                            delayed.getTransferId(), delayed.getContractId(), delayed.getStepType(), delayed.getSince());
+                }
+            } catch (RuntimeException e) {
+                log.error("늦어진 송금의 알람을 저장하지 못함 transferId={} {}",
+                        delayed.getTransferId(), e.getClass().getSimpleName());
+            }
+        }
     }
 }

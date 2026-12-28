@@ -99,6 +99,12 @@ public class TransferResultService {
                 .map(last -> saveStep(transfer, last.getType(), last.getSeq() + 1, last.getFintechUseNum()));
     }
 
+    /** 운영자에게 알렸다고 저장한다. 이미 알린 단계면 false다. */
+    @Transactional
+    public boolean markAlerted(long stepId, Instant alertedAt) {
+        return stepRepository.markAlerted(stepId, alertedAt, Auditor.current()) == 1;
+    }
+
     private Optional<TransferStep> afterWithdraw(Transfer transfer, TransferResult result) {
         return switch (result.outcome()) {
             case SUCCEEDED -> {
