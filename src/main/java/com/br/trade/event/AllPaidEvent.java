@@ -54,6 +54,9 @@ public record AllPaidEvent(
      */
     public static AllPaidEvent of(long contractId, Instant paidOffAt, List<Installment> paid,
                                   List<Transfer> succeeded, List<TransferStep> steps) {
+        if (succeeded.stream().noneMatch(transfer -> transfer.getKind() == TransferKind.DISBURSE)) {
+            throw new IllegalStateException("성공한 대여 송금이 없는 계약 contractId=" + contractId);
+        }
         Map<Long, String> labels = paid.stream().collect(Collectors.toMap(Installment::getId, Installment::getLabel));
         Map<Long, Instant> paidAt = succeeded.stream().filter(transfer -> transfer.getKind() == TransferKind.REPAY)
                 .collect(Collectors.toMap(Transfer::getInstallmentId, Transfer::getCompletedAt));

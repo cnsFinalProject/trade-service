@@ -423,6 +423,7 @@ class RepaymentResultTest {
 
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', value = {
+            "성공한 대여 송금이 없는 계약 | UPDATE tb_rmt_t SET stts_cd = 'FAILED', cmptn_dt = NULL WHERE inst_sn IS NULL",
             "성공한 갚기 없이 갚음인 회차 | UPDATE tb_rmt_t SET stts_cd = 'FAILED', cmptn_dt = NULL WHERE inst_sn IS NOT NULL AND stts_cd = 'SUCCEEDED'",
             "성공한 출금이 없는 송금 | UPDATE tb_rmt_stp_d SET stts_cd = 'UNKNOWN', cmptn_dt = NULL WHERE stp_type_cd = 'WITHDRAW' ORDER BY sn LIMIT 1",
             "성공한 입금이 없는 송금 | UPDATE tb_rmt_stp_d SET stts_cd = 'UNKNOWN', cmptn_dt = NULL WHERE stp_type_cd = 'DEPOSIT' ORDER BY sn LIMIT 1"})
