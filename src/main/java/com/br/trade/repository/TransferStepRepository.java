@@ -86,6 +86,8 @@ public interface TransferStepRepository extends JpaRepository<TransferStep, Long
             """)
     Optional<TransferStep> findSucceededWithdrawal(long transferId);
 
+    List<TransferStep> findByTransferIdInAndStatus(Collection<Long> transferIds, TransferStepStatus status);
+
     /** 송금의 마지막 단계. */
     Optional<TransferStep> findFirstByTransferIdOrderByIdDesc(long transferId);
 

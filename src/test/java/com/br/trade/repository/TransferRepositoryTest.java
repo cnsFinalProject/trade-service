@@ -329,6 +329,39 @@ class TransferRepositoryTest {
                 .extracting(Transfer::getId).containsExactly(repaid);
     }
 
+    @Test
+    void 계약의_성공한_송금을_종류와_상관없이_끝난_시각과_번호_순서로_준다() {
+        long late = settled(saveRepayment(10L, 1), TransferStatus.SUCCEEDED, COMPLETED_AT.plusSeconds(60));
+        long tied = settled(saveRepayment(10L, 2), TransferStatus.SUCCEEDED, COMPLETED_AT.plusSeconds(60));
+        settled(saveRepayment(10L, 3), TransferStatus.FAILED, null);
+        long disbursed = settled(saveTransfer(), TransferStatus.SUCCEEDED, COMPLETED_AT);
+        saveRepayment(10L, 4);
+        settled(saveRepayment(11L, 5), TransferStatus.SUCCEEDED, COMPLETED_AT);
+
+        assertThat(transferRepository.findByContractIdAndStatusOrderByCompletedAtAscIdAsc(10L, TransferStatus.SUCCEEDED))
+                .extracting(Transfer::getId).containsExactly(disbursed, late, tied);
+    }
+
+    @Test
+    void 준_송금들의_성공한_단계만_준다() {
+        Transfer first = saveTransfer();
+        Transfer second = saveRepayment(10L, 1);
+        Transfer other = saveRepayment(11L, 2);
+        long withdraw = saveStep(first, TransferStepType.WITHDRAW, 1).getId();
+        long rejected = saveStep(first, TransferStepType.DEPOSIT, 2).getId();
+        long repaid = saveStep(second, TransferStepType.WITHDRAW, 3).getId();
+        saveStep(second, TransferStepType.DEPOSIT, 4);
+        long notAsked = saveStep(other, TransferStepType.WITHDRAW, 5).getId();
+        moveTo(withdraw, TransferStepStatus.SUCCEEDED);
+        moveTo(rejected, TransferStepStatus.REJECTED);
+        moveTo(repaid, TransferStepStatus.SUCCEEDED);
+        moveTo(notAsked, TransferStepStatus.SUCCEEDED);
+
+        assertThat(stepRepository.findByTransferIdInAndStatus(
+                List.of(first.getId(), second.getId()), TransferStepStatus.SUCCEEDED))
+                .extracting(TransferStep::getId).containsExactlyInAnyOrder(withdraw, repaid);
+    }
+
     @ParameterizedTest
     @CsvSource({"WITHDRAW, SUCCEEDED, true", "WITHDRAW, REQUESTED, false", "WITHDRAW, UNKNOWN, false",
             "WITHDRAW, REJECTED, false", "DEPOSIT, SUCCEEDED, false", "RETURN, SUCCEEDED, false"})
@@ -389,6 +422,11 @@ class TransferRepositoryTest {
                 .senderId(2L).receiverId(1L).senderName("가짜받음").receiverName("가짜보냄")
                 .senderFintechUseNum(RECEIVER_FINTECH).receiverFintechUseNum(SENDER_FINTECH)
                 .amount(1000L).requestedAt(REQUESTED_AT).build());
+    }
+
+    private long settled(Transfer transfer, TransferStatus to, Instant completedAt) {
+        assertThat(transferRepository.settle(transfer.getId(), to, null, completedAt, ACTOR)).isEqualTo(1);
+        return transfer.getId();
     }
 
     private Transfer savedIn(TransferStatus status) {
