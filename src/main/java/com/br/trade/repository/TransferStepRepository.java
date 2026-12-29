@@ -77,6 +77,15 @@ public interface TransferStepRepository extends JpaRepository<TransferStep, Long
             """)
     List<TransferStep> findResendable();
 
+    /** 송금의 성공한 출금. 출금은 다시 보내지 않아 많아야 1건이다. */
+    @Query("""
+            select s from TransferStep s
+             where s.transferId = :transferId
+               and s.type = com.br.trade.entity.TransferStepType.WITHDRAW
+               and s.status = com.br.trade.entity.TransferStepStatus.SUCCEEDED
+            """)
+    Optional<TransferStep> findSucceededWithdrawal(long transferId);
+
     /** 송금의 마지막 단계. */
     Optional<TransferStep> findFirstByTransferIdOrderByIdDesc(long transferId);
 

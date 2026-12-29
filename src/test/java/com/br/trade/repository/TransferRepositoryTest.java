@@ -3,6 +3,7 @@ package com.br.trade.repository;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.br.trade.entity.Installment;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferFailureCode;
 import com.br.trade.entity.TransferKind;
@@ -12,6 +13,7 @@ import com.br.trade.entity.TransferStepStatus;
 import com.br.trade.entity.TransferStepType;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,6 +49,8 @@ class TransferRepositoryTest {
     TransferRepository transferRepository;
     @Autowired
     TransferStepRepository stepRepository;
+    @Autowired
+    InstallmentRepository installmentRepository;
     @Autowired
     EntityManager entityManager;
 
@@ -292,6 +296,62 @@ class TransferRepositoryTest {
         assertThat(stepRepository.findResendable()).isEmpty();
         assertThat(stepRepository.findFirstByTransferIdOrderByIdDesc(transfer.getId()).orElseThrow().getId())
                 .isEqualTo(last.getId());
+    }
+
+    @Test
+    void 계약의_모든_회차를_상환일_버전_회차_번호_순서로_준다() {
+        long second = saveInstallment(10L, 2, 2, "2027-03-31").getId();
+        long newVersionSameDay = saveInstallment(10L, 2, 1, "2027-02-28").getId();
+        long sameDayLater = saveInstallment(10L, 1, 3, "2027-02-28").getId();
+        long sameDay = saveInstallment(10L, 1, 2, "2027-02-28").getId();
+        long first = saveInstallment(10L, 1, 1, "2027-01-31").getId();
+        saveInstallment(11L, 1, 1, "2027-01-31"); // 다른 계약
+
+        assertThat(installmentRepository.findByContractIdOrderByDueDateAscContractVersionAscInstallmentNoAsc(10L))
+                .extracting(Installment::getId)
+                .containsExactly(first, sameDay, sameDayLater, newVersionSameDay, second);
+    }
+
+    @Test
+    void 계약의_성공한_갚기만_준다() {
+        long disbursement = saveTransfer().getId();
+        transferRepository.settle(disbursement, TransferStatus.SUCCEEDED, null, COMPLETED_AT, ACTOR);
+        long repaid = saveRepayment(10L, 1).getId();
+        transferRepository.settle(repaid, TransferStatus.SUCCEEDED, null, COMPLETED_AT, ACTOR);
+        long failed = saveRepayment(10L, 2).getId();
+        transferRepository.settle(failed, TransferStatus.FAILED, null, null, ACTOR);
+        saveRepayment(10L, 3);
+        long other = saveRepayment(11L, 4).getId();
+        transferRepository.settle(other, TransferStatus.SUCCEEDED, null, COMPLETED_AT, ACTOR);
+
+        assertThat(transferRepository.findByContractIdAndKindAndStatus(10L, TransferKind.REPAY, TransferStatus.SUCCEEDED))
+                .extracting(Transfer::getId).containsExactly(repaid);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"WITHDRAW, SUCCEEDED, true", "WITHDRAW, REQUESTED, false", "WITHDRAW, UNKNOWN, false",
+            "WITHDRAW, REJECTED, false", "DEPOSIT, SUCCEEDED, false", "RETURN, SUCCEEDED, false"})
+    void 성공한_출금_단계만_준다(TransferStepType type, TransferStepStatus status, boolean found) {
+        Transfer transfer = saveTransfer();
+        moveTo(saveStep(transfer, type, 1).getId(), status);
+
+        assertThat(stepRepository.findSucceededWithdrawal(transfer.getId()).isPresent()).isEqualTo(found);
+    }
+
+    private Installment saveInstallment(long contractId, int version, int no, String dueDate) {
+        return installmentRepository.saveAndFlush(Installment.builder()
+                .contractId(contractId).contractVersion(version).contractNo("L-TEST").installmentNo(no)
+                .label(String.valueOf(no)).dueDate(LocalDate.parse(dueDate)).principal(1000L).interest(0L).build());
+    }
+
+    private Transfer saveRepayment(long contractId, int no) {
+        long installmentId = saveInstallment(contractId, 1, no, "2027-01-31").getId();
+        return transferRepository.saveAndFlush(Transfer.builder()
+                .requestNo("R-TEST-" + no).idemKey("00000000-0000-0000-0000-10000000000" + no)
+                .contractId(contractId).contractNo("L-TEST").kind(TransferKind.REPAY).installmentId(installmentId)
+                .senderId(2L).receiverId(1L).senderName("가짜받음").receiverName("가짜보냄")
+                .senderFintechUseNum(RECEIVER_FINTECH).receiverFintechUseNum(SENDER_FINTECH)
+                .amount(1000L).requestedAt(REQUESTED_AT).build());
     }
 
     private Transfer savedIn(TransferStatus status) {
