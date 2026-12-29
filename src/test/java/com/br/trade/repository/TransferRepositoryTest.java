@@ -24,6 +24,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mariadb.MariaDBContainer;
@@ -54,6 +59,8 @@ class TransferRepositoryTest {
     InstallmentRepository installmentRepository;
     @Autowired
     EntityManager entityManager;
+    @Autowired
+    PlatformTransactionManager transactionManager;
 
     @Test
     void 저장한_송금이_그대로_읽힌다() {
@@ -406,6 +413,29 @@ class TransferRepositoryTest {
 
         assertThat(installmentRepository.findStatus(id)).contains(before);
         assertThat(installmentRepository.findById(id).orElseThrow().getUpdatedBy()).isNotEqualTo(ACTOR);
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void 잠그고_읽으면_그_계약의_회차만_id_순서로_주고_다른_트랜잭션이_잠글_수_없다() {
+        try {
+            long later = saveInstallment(10L, 1, 2, "2027-02-28").getId();
+            long earlier = saveInstallment(10L, 1, 1, "2027-01-31").getId();
+            saveInstallment(11L, 1, 1, "2027-01-31");
+            TransactionTemplate another = new TransactionTemplate(transactionManager);
+            another.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+            new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+                assertThat(installmentRepository.findByContractIdForUpdate(10L))
+                        .extracting(Installment::getId).containsExactly(later, earlier);
+
+                assertThat(another.<List<?>>execute(tx2 -> entityManager.createNativeQuery(
+                        "select sn from tb_rpmt_inst_d where ctrt_sn = 10 for update skip locked").getResultList()))
+                        .isEmpty();
+            });
+        } finally {
+            installmentRepository.deleteAllInBatch();
+        }
     }
 
     private Installment saveInstallment(long contractId, int version, int no, String dueDate) {
