@@ -17,7 +17,7 @@ import lombok.NoArgsConstructor;
 
 /**
  * tb_rmt_stp_d · 송금 한 건 아래의 은행 요청 1건. 은행을 부르기 전에 REQUESTED로 먼저 저장한다(P1).
- * 결과는 {@link com.br.trade.repository.TransferStepRepository#finish}로만 바꾼다(P4).
+ * 결과는 {@link com.br.trade.repository.TransferStepRepository#finish}로만, 알린 시각은 markAlerted로만 바꾼다(P4).
  */
 @Entity
 @Table(name = "tb_rmt_stp_d")
@@ -61,6 +61,10 @@ public class TransferStep extends BaseTimeEntity {
     /** 은행 거래 시각. SUCCEEDED일 때만 있고 그때는 반드시 있다(DB CHECK) */
     @Column(name = "cmptn_dt")
     private Instant completedAt;
+
+    /** 30분 넘게 확인 중이라고 운영자에게 알린 시각 */
+    @Column(name = "optr_noti_dt")
+    private Instant alertedAt;
 
     @Builder
     private TransferStep(Long transferId, TransferStepType type, int seq, String bankTranId, String fintechUseNum,

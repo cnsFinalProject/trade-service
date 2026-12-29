@@ -5,3 +5,7 @@ spring:
       # 셸에 DISBURSE_LISTENER_ENABLED=true가 남아 있어도 테스트가 로컬 Compose의 Kafka(localhost:9092)에서
       # 이벤트를 가져가지 않게 한다. Kafka 테스트만 true로 켠다
       auto-startup: false
+br:
+  transfer:
+    # 확인 중 송금 정리가 테스트 중에 저절로 돌아 다른 테스트의 데이터를 건드리지 않게 끈다
+    recovery-cron: "-"

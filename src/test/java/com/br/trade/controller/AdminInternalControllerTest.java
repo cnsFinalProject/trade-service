@@ -159,6 +159,40 @@ class AdminInternalControllerTest {
     }
 
     @Test
+    void 늦어진_송금과_반환_보류를_함께_오래_멈춘_것부터_명세의_칸으로_준다() throws Exception {
+        long held = held("DISBURSE", "2026-12-28 02:00:00.000");
+        long unknown = withdrawing("DISBURSE", "UNKNOWN", "2026-12-28 01:00:00.123");
+        long requested = withdrawing("REPAY", "REQUESTED", "2026-12-28 02:00:00.000");
+        for (String finished : List.of("SUCCEEDED", "FAILED")) {
+            withdrawing("DISBURSE", finished, "2026-12-28 00:30:00.000");
+        }
+
+        String body = issues(null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[*].transferId", contains((int) unknown, (int) held, (int) requested)))
+                .andExpect(jsonPath("$.items[*].type", contains("DELAYED", "RETURN_HELD", "DELAYED")))
+                .andExpect(jsonPath("$.items[*].kind", contains("DISBURSE", "DISBURSE", "REPAY")))
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(JsonPath.<Map<String, Object>>read(body, "$.items[0]"))
+                .containsOnlyKeys("type", "transferId", "requestNo", "kind", "since", "elapsedSeconds", "reason")
+                .containsEntry("requestNo", "T-3").containsEntry("since", "2026-12-28T01:00:00.123Z")
+                .containsEntry("reason", "30분 넘게 확인 중");
+        issues("2026-12-28T01:00:00.123Z").andExpect(jsonPath("$.items.length()").value(3));
+        issues("2026-12-28T01:00:00.124Z").andExpect(jsonPath("$.items.length()").value(2));
+    }
+
+    @Test
+    void 확인_중인_지_30분이_안_됐으면_안_나오고_넘으면_그때부터_센_초와_함께_나온다() throws Exception {
+        withdrawing("DISBURSE", "UNKNOWN", dbTime("DATE_SUB(NOW(3), INTERVAL 29 MINUTE)"));
+        long delayed = withdrawing("DISBURSE", "UNKNOWN", dbTime("DATE_SUB(NOW(3), INTERVAL 31 MINUTE)"));
+
+        String body = issues(null).andExpect(jsonPath("$.items[*].transferId", contains((int) delayed)))
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(JsonPath.<Integer>read(body, "$.items[0].elapsedSeconds")).isBetween(1855, 1920);
+    }
+
+    @Test
     void 서비스_토큰이_없으면_401이다() throws Exception {
         mockMvc.perform(get("/internal/admin/transfers/issues")).andExpect(status().isUnauthorized());
     }
@@ -207,6 +241,16 @@ class AdminInternalControllerTest {
                 .param("installmentId", installmentId).param("name", NAME).param("fintech", FINTECH_USE_NUM)
                 .param("status", status).update();
         return jdbcClient.sql("SELECT sn FROM tb_rmt_t WHERE ctrt_sn = ?").param(no).query(Long.class).single();
+    }
+
+    /** 출금을 보낸 뒤 결과를 모르는 송금. */
+    private long withdrawing(String kind, String status, String requestedAt) {
+        long id = transfer(kind, status);
+        jdbcClient.sql("""
+                INSERT INTO tb_rmt_stp_d (rmt_sn, stp_type_cd, stp_seq, bank_dlng_id, fntc_utztn_no, amt, stts_cd, dmnd_dt)
+                VALUES (?, 'WITHDRAW', 1, ?, ?, 1000, 'UNKNOWN', ?)""")
+                .params(id, "M202612345U%09d".formatted(++serial), FINTECH_USE_NUM, requestedAt).update();
+        return id;
     }
 
     /** 거절된 반환 단계. */
