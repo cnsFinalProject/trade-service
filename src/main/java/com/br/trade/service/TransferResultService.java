@@ -7,6 +7,7 @@ import com.br.trade.dto.openbanking.TransferOutcome;
 import com.br.trade.dto.openbanking.TransferResult;
 import com.br.trade.dto.transfer.ScheduleItem;
 import com.br.trade.entity.Installment;
+import com.br.trade.entity.InstallmentStatus;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferFailureCode;
 import com.br.trade.entity.TransferKind;
@@ -14,6 +15,7 @@ import com.br.trade.entity.TransferStatus;
 import com.br.trade.entity.TransferStep;
 import com.br.trade.entity.TransferStepStatus;
 import com.br.trade.entity.TransferStepType;
+import com.br.trade.event.AllPaidEvent;
 import com.br.trade.event.RepaymentRecordedEvent;
 import com.br.trade.event.SignalEvent;
 import com.br.trade.event.TransferResultEvent;
@@ -207,7 +209,7 @@ public class TransferResultService {
     }
 
     /**
-     * 입금까지 끝난 갚기. 송금 상태와 같은 트랜잭션에 회차 갚음 · EVT-08 · 알림 신호를 저장한다.
+     * 입금까지 끝난 갚기. 송금 상태와 같은 트랜잭션에 회차 갚음 · EVT-08 · 알림 신호를 저장한다. 마지막 회차면 완납(EVT-09)도 저장한다.
      * P4: 회차를 못 바꾸면(이미 갚았거나 대체됨) 예외로 모두 되돌린다.
      */
     private void completeRepayment(Transfer transfer, TransferStep deposit, Instant depositedAt) {
@@ -218,15 +220,31 @@ public class TransferResultService {
                 installmentId, transfer.getContractId(), transfer.getId());
         TransferStep withdraw = stepRepository.findSucceededWithdrawal(transfer.getId()).orElseThrow(
                 () -> new IllegalStateException("성공한 출금 없이 입금이 끝난 갚기 transferId=" + transfer.getId()));
-        List<Installment> unpaid = installmentRepository.findByContractIdAndStatusInOrderByInstallmentNo(
-                transfer.getContractId(), InstallmentQueryService.REMAINING);
+        List<Installment> installments = installmentRepository
+                .findByContractIdOrderByDueDateAscContractVersionAscInstallmentNoAsc(transfer.getContractId());
+        List<Installment> unpaid = installments.stream()
+                .filter(row -> InstallmentQueryService.REMAINING.contains(row.getStatus())).toList();
         publish(transfer, RepaymentRecordedEvent.TOPIC, RepaymentRecordedEvent.of(transfer,
                 installmentRepository.findById(installmentId).orElseThrow(), unpaid, depositedAt,
                 withdraw.getBankTranId(), deposit.getBankTranId()));
-        // 마지막 회차면 REPAID를 보내지 않는다. 완납(EVT-09 · FULLY_PAID)은 WBS 3.5.7에서 여기에 넣는다
-        if (!unpaid.isEmpty()) {
+        if (unpaid.isEmpty()) {
+            publishAllPaid(transfer, installments, depositedAt);
+        } else {
             publish(transfer, SignalEvent.TOPIC, SignalEvent.ofRepayment(SignalEvent.Type.REPAID, transfer));
         }
+    }
+
+    /** 마지막 회차까지 다 갚음. REPAID 대신 FULLY_PAID를 보낸다. 앞선 기록이 어긋나 있으면 예외로 모두 되돌린다. */
+    private void publishAllPaid(Transfer lastRepayment, List<Installment> installments, Instant depositedAt) {
+        long contractId = lastRepayment.getContractId();
+        List<Transfer> succeeded = transferRepository
+                .findByContractIdAndStatusOrderByCompletedAtAscIdAsc(contractId, TransferStatus.SUCCEEDED);
+        List<TransferStep> steps = stepRepository.findByTransferIdInAndStatus(
+                succeeded.stream().map(Transfer::getId).toList(), TransferStepStatus.SUCCEEDED);
+        List<Installment> paid = installments.stream()
+                .filter(row -> row.getStatus() == InstallmentStatus.PAID).toList();
+        publish(lastRepayment, AllPaidEvent.TOPIC, AllPaidEvent.of(contractId, depositedAt, paid, succeeded, steps));
+        publish(lastRepayment, SignalEvent.TOPIC, SignalEvent.fullyPaid(lastRepayment));
     }
 
     /** 돈이 빠지지 않았거나 보낸 사람에게 돌아간 것이 확실할 때만 부른다. 갚기의 회차는 그대로 두어 다시 갚을 수 있다. */

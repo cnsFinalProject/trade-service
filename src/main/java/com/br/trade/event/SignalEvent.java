@@ -9,6 +9,7 @@ import java.util.List;
  *
  * @param version       계약 버전. trade는 모르므로 늘 null
  * @param targetUserIds 받을 사람. 여기 적은 사람에게만 간다
+ * @param lenderUserId  빌려준 사람. borrowerUserId와 함께 FULLY_PAID에만 싣는다. notification이 이 값으로 탭과 문구를 가른다
  * @param senderUserId  돈을 보낸 사람. 갚기면 빌린 사람이고, notification이 이 값으로 받는 사람의 역할을 가른다
  */
 public record SignalEvent(
@@ -36,7 +37,9 @@ public record SignalEvent(
         /** 돈이 빠지지 않음. 빌린 사람에게만 간다 */
         REPAY_FAILED,
         /** 입금이 거절돼 돌려줌. 빌린 사람에게만 간다 */
-        REPAY_RETURNED
+        REPAY_RETURNED,
+        /** 마지막 회차까지 다 갚음. 두 사람에게 간다 */
+        FULLY_PAID
     }
 
     /** 갚기의 결과. 보낸 사람이 빌린 사람이다. */
@@ -45,5 +48,13 @@ public record SignalEvent(
         return new SignalEvent(type, repayment.getContractId(), null,
                 type == Type.REPAID ? List.of(borrowerId, repayment.getReceiverId()) : List.of(borrowerId),
                 null, null, null, null, repayment.getId(), borrowerId, null, null, null, null);
+    }
+
+    /** 완납. 마지막 갚기의 보낸 사람이 빌린 사람이고 받는 사람이 빌려준 사람이다. */
+    public static SignalEvent fullyPaid(Transfer lastRepayment) {
+        long borrowerId = lastRepayment.getSenderId();
+        long lenderId = lastRepayment.getReceiverId();
+        return new SignalEvent(Type.FULLY_PAID, lastRepayment.getContractId(), null, List.of(borrowerId, lenderId),
+                lenderId, borrowerId, null, null, null, null, null, null, null, null);
     }
 }

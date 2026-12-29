@@ -41,6 +41,9 @@ public interface TransferRepository extends JpaRepository<Transfer, Long> {
 
     List<Transfer> findByContractIdAndKindAndStatus(Long contractId, TransferKind kind, TransferStatus status);
 
+    /** 계약의 대여 송금과 갚기 중 상태가 같은 것. 끝난 순서로 준다. */
+    List<Transfer> findByContractIdAndStatusOrderByCompletedAtAscIdAsc(Long contractId, TransferStatus status);
+
     /** 송금 줄을 잠그고 읽는다. 같은 송금의 결과 저장이 겹치지 않게 단계보다 먼저 잠근다. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select t from Transfer t where t.id = :id")
