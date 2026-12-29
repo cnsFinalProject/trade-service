@@ -6,6 +6,7 @@ import com.br.trade.config.OpenBankingConfig;
 import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
 import com.br.trade.dto.openbanking.TransferOutcome;
+import com.br.trade.dto.transfer.TransferFault;
 import com.br.trade.entity.TransferStepType;
 import com.br.trade.service.ResultClassifier;
 import com.sun.net.httpserver.HttpExchange;
@@ -56,7 +57,7 @@ class OpenBankingClientDepositTest {
              "bank_rsp_message":"","tran_amt":"300000"}""";
     private static final String OK = withResList("[" + ITEM + "]");
 
-    private record Received(String method, String path, String apiKey, String body) {
+    private record Received(String method, String path, String apiKey, List<String> mockFault, String body) {
     }
 
     private final List<Received> received = new CopyOnWriteArrayList<>();
@@ -73,7 +74,8 @@ class OpenBankingClientDepositTest {
         server.createContext("/", exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             received.add(new Received(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
-                    exchange.getRequestHeaders().getFirst("X-API-Key"), body));
+                    exchange.getRequestHeaders().getFirst("X-API-Key"),
+                    exchange.getRequestHeaders().get("X-Mock-Fault"), body));
             handler.handle(exchange);
         });
         server.start();
@@ -120,11 +122,30 @@ class OpenBankingClientDepositTest {
     }
 
     @ParameterizedTest
+    @EnumSource
+    void 장애를_주면_입금과_반환에_그_이름을_헤더로_싣는다(TransferFault fault) {
+        send(TransferStepType.DEPOSIT, fault);
+        send(TransferStepType.RETURN, fault);
+
+        assertThat(received).extracting(Received::mockFault)
+                .containsExactly(List.of(fault.name()), List.of(fault.name()));
+    }
+
+    @ParameterizedTest
+    @EnumSource(names = {"DEPOSIT", "RETURN"})
+    void 장애가_없으면_헤더도_없다(TransferStepType stepType) {
+        send(stepType);
+
+        assertThat(received).hasSize(1);
+        assertThat(received.getFirst().mockFault()).isNull();
+    }
+
+    @ParameterizedTest
     @CsvSource({
             "가나다라마바사아자차카타파하거, 바로바로 가나다라마바사아자차카타파하거", // 15자, 딱 20자
             "가나다라마바사아자차카타파하거너, 바로바로 가나다라마바사아자차카타파하거"})
     void 입금_적요는_20자까지이고_넘치면_이름_뒤쪽을_자른다(String senderName, String expected) {
-        client.deposit(BANK_TRAN_ID, REQUESTED_AT, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, senderName);
+        client.deposit(BANK_TRAN_ID, REQUESTED_AT, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, senderName, null);
 
         JsonNode item = sentBody().get("req_list").get(0);
         assertThat(item.get("print_content").stringValue()).isEqualTo(expected).hasSize(20);
@@ -136,7 +157,7 @@ class OpenBankingClientDepositTest {
             "2026-01-01T14:59:59.999Z, 20260101235959",
             "2026-01-01T15:00:00.000Z, 20260102000000"}) // UTC로는 아직 1월 1일
     void 요청_시각은_넘겨받은_값을_한국_날짜와_시각으로_바꿔_보낸다(Instant requestedAt, String expected) {
-        client.deposit(BANK_TRAN_ID, requestedAt, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME);
+        client.deposit(BANK_TRAN_ID, requestedAt, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME, null);
 
         assertThat(sentBody().get("tran_dtime").stringValue()).isEqualTo(expected);
     }
@@ -255,9 +276,13 @@ class OpenBankingClientDepositTest {
     }
 
     private TransferAnswer send(TransferStepType stepType) {
+        return send(stepType, null);
+    }
+
+    private TransferAnswer send(TransferStepType stepType, TransferFault fault) {
         return stepType == TransferStepType.RETURN
-                ? client.returnToSender(BANK_TRAN_ID, REQUESTED_AT, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME)
-                : client.deposit(BANK_TRAN_ID, REQUESTED_AT, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME);
+                ? client.returnToSender(BANK_TRAN_ID, REQUESTED_AT, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME, fault)
+                : client.deposit(BANK_TRAN_ID, REQUESTED_AT, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME, fault);
     }
 
     private JsonNode sentBody() {

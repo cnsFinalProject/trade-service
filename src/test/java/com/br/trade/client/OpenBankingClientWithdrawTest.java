@@ -6,6 +6,7 @@ import com.br.trade.config.OpenBankingConfig;
 import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
 import com.br.trade.dto.openbanking.TransferOutcome;
+import com.br.trade.dto.transfer.TransferFault;
 import com.br.trade.entity.TransferStepType;
 import com.br.trade.service.ResultClassifier;
 import com.sun.net.httpserver.HttpExchange;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -55,7 +57,7 @@ class OpenBankingClientWithdrawTest {
              "bank_tran_date":"20260101","bank_rsp_code":"000","bank_rsp_message":"","tran_amt":"300000","wd_limit_remain_amt":"9700000"}
             """;
 
-    private record Received(String method, String path, String apiKey, String body) {
+    private record Received(String method, String path, String apiKey, List<String> mockFault, String body) {
     }
 
     private final List<Received> received = new CopyOnWriteArrayList<>();
@@ -72,7 +74,8 @@ class OpenBankingClientWithdrawTest {
         server.createContext("/", exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             received.add(new Received(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
-                    exchange.getRequestHeaders().getFirst("X-API-Key"), body));
+                    exchange.getRequestHeaders().getFirst("X-API-Key"),
+                    exchange.getRequestHeaders().get("X-Mock-Fault"), body));
             handler.handle(exchange);
         });
         server.start();
@@ -118,11 +121,28 @@ class OpenBankingClientWithdrawTest {
     }
 
     @ParameterizedTest
+    @EnumSource
+    void 장애를_주면_출금에_그_이름을_헤더로_싣는다(TransferFault fault) {
+        withdraw(RECEIVER_NAME, fault);
+
+        assertThat(received).hasSize(1);
+        assertThat(received.getFirst().mockFault()).containsExactly(fault.name());
+    }
+
+    @Test
+    void 장애가_없으면_헤더도_없다() {
+        withdraw(RECEIVER_NAME);
+
+        assertThat(received).hasSize(1);
+        assertThat(received.getFirst().mockFault()).isNull();
+    }
+
+    @ParameterizedTest
     @CsvSource({
             "2026-01-01T14:59:59.999Z, 20260101235959",
             "2026-01-01T15:00:00.000Z, 20260102000000"}) // UTC로는 아직 1월 1일
     void 요청_시각은_넘겨받은_값을_한국_날짜와_시각으로_바꿔_보낸다(Instant requestedAt, String expected) {
-        client.withdraw(BANK_TRAN_ID, requestedAt, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME, RECEIVER_NAME);
+        client.withdraw(BANK_TRAN_ID, requestedAt, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME, RECEIVER_NAME, null);
 
         assertThat(JsonMapper.shared().readTree(received.getFirst().body()).get("tran_dtime").stringValue())
                 .isEqualTo(expected);
@@ -283,7 +303,12 @@ class OpenBankingClientWithdrawTest {
     }
 
     private TransferAnswer withdraw(String receiverName) {
-        return client.withdraw(BANK_TRAN_ID, REQUESTED_AT, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME, receiverName);
+        return withdraw(receiverName, null);
+    }
+
+    private TransferAnswer withdraw(String receiverName, TransferFault fault) {
+        return client.withdraw(BANK_TRAN_ID, REQUESTED_AT, 42L, FINTECH_USE_NUM, 300_000L, SENDER_ID, SENDER_NAME, receiverName,
+                fault);
     }
 
     private void assertUnknownWithinTotalTimeout() {

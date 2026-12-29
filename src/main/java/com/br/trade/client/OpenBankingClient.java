@@ -18,6 +18,7 @@ import com.br.trade.dto.openbanking.TransferWithdrawResponse;
 import com.br.trade.dto.openbanking.UserInfoResponse;
 import com.br.trade.dto.openbanking.UserLookupRequest;
 import com.br.trade.dto.openbanking.UserLookupResponse;
+import com.br.trade.dto.transfer.TransferFault;
 import com.br.trade.entity.TransferStepType;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -30,10 +31,12 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
@@ -54,6 +57,7 @@ import org.springframework.web.client.RestClientResponseException;
 public class OpenBankingClient {
 
     static final String API_KEY_HEADER = "X-API-Key";
+    private static final String MOCK_FAULT_HEADER = "X-Mock-Fault";
     private static final String RSP_OK = "A0000";
     private static final String RSP_BANK_ERROR = "A0002";
     private static final String BANK_RSP_OK = "000";
@@ -195,9 +199,11 @@ public class OpenBankingClient {
      * requestedAt은 그 단계에 저장 · 커밋한 요청 시각(tb_rmt_stp_d.dmnd_dt)을 그대로 넘긴다.
      * 결과조회가 그 날짜로 원거래를 찾으므로, 다시 구하면 0시를 걸칠 때 날짜가 어긋난다.
      * 예외를 던지지 않고 요청이 어디까지 갔는지로 답한다. 결과를 몰라도 다시 보내지 않는다(P2).
+     * fault는 장애 시연(F-TR-21)이고, 평소에는 null이다. 입금 · 반환도 같다.
      */
     public TransferAnswer withdraw(String bankTranId, Instant requestedAt, long transferId, String fintechUseNum,
-                                   long amount, long senderId, String senderName, String receiverName) {
+                                   long amount, long senderId, String senderName, String receiverName,
+                                   TransferFault fault) {
         // TODO(결정필요): cntr_account_type · cntr_account_num · req_client_num에 넣을 값이 명세에 없다(입금 · 반환도 같음). 모의는 비었는지만 본다(가안)
         TransferWithdrawRequest request = new TransferWithdrawRequest(
                 bankTranId,
@@ -213,6 +219,7 @@ public class OpenBankingClient {
                 "TR");
         TransferAnswer answer = transfer("이체", bankTranId, restClient.post()
                 .uri("/v2.0/transfer/withdraw/fin_num")
+                .headers(mockFault(fault))
                 .body(request), TransferWithdrawResponse.class, body -> withdrawAnswer(bankTranId, body));
         log.info("오픈뱅킹 이체 INT-OB-01 bank_tran_id={} {} rsp_code={} bank_rsp_code={}",
                 bankTranId, answer.delivery(), answer.rspCode(), answer.bankRspCode());
@@ -221,19 +228,21 @@ public class OpenBankingClient {
 
     /** INT-OB-02 입금이체로 받는 사람에게 보낸다. fintechUseNum은 받는 사람 것이다. 부르는 규칙은 {@link #withdraw}와 같다(P1 · P2). */
     public TransferAnswer deposit(String bankTranId, Instant requestedAt, long transferId, String fintechUseNum,
-                                  long amount, long senderId, String senderName) {
+                                  long amount, long senderId, String senderName, TransferFault fault) {
         return deposit(bankTranId, requestedAt, transferId, fintechUseNum, amount, senderId, senderName,
-                printContent(senderName, DEPOSIT_PRINT_CONTENT_LENGTH));
+                printContent(senderName, DEPOSIT_PRINT_CONTENT_LENGTH), fault);
     }
 
     /** INT-OB-02 입금이체로 보낸 사람에게 돌려준다(반환). fintechUseNum은 보낸 사람 것이다. 부르는 규칙은 {@link #withdraw}와 같다(P1 · P2). */
     public TransferAnswer returnToSender(String bankTranId, Instant requestedAt, long transferId, String fintechUseNum,
-                                         long amount, long senderId, String senderName) {
-        return deposit(bankTranId, requestedAt, transferId, fintechUseNum, amount, senderId, senderName, "바로바로 반환");
+                                         long amount, long senderId, String senderName, TransferFault fault) {
+        return deposit(bankTranId, requestedAt, transferId, fintechUseNum, amount, senderId, senderName, "바로바로 반환",
+                fault);
     }
 
     private TransferAnswer deposit(String bankTranId, Instant requestedAt, long transferId, String fintechUseNum,
-                                   long amount, long senderId, String senderName, String printContent) {
+                                   long amount, long senderId, String senderName, String printContent,
+                                   TransferFault fault) {
         TransferDepositRequest request = new TransferDepositRequest(
                 "N",
                 contractAccountNum,
@@ -252,6 +261,7 @@ public class OpenBankingClient {
                         "TR")));
         TransferAnswer answer = transfer("이체", bankTranId, restClient.post()
                 .uri("/v2.0/transfer/deposit/fin_num")
+                .headers(mockFault(fault))
                 .body(request), TransferDepositResponse.class, body -> singleItemAnswer("이체", bankTranId, body));
         log.info("오픈뱅킹 이체 INT-OB-02 bank_tran_id={} {} rsp_code={} bank_rsp_code={}",
                 bankTranId, answer.delivery(), answer.rspCode(), answer.bankRspCode());
@@ -279,6 +289,15 @@ public class OpenBankingClient {
         log.info("오픈뱅킹 결과조회 INT-OB-03 bank_tran_id={} {} rsp_code={} bank_rsp_code={}",
                 bankTranId, answer.delivery(), answer.rspCode(), answer.bankRspCode());
         return answer;
+    }
+
+    /** 장애가 없으면 헤더를 아예 싣지 않는다. 빈 값으로 실으면 모의 오픈뱅킹이 400으로 거절한다. */
+    private static Consumer<HttpHeaders> mockFault(TransferFault fault) {
+        return headers -> {
+            if (fault != null) {
+                headers.set(MOCK_FAULT_HEADER, fault.name());
+            }
+        };
     }
 
     /** 보낸 거래번호의 답이 아니면 성공이든 거절이든 코드를 믿을 수 없어 모름으로 둔다(P2). */

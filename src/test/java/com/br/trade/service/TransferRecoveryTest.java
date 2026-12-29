@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -144,7 +145,7 @@ class TransferRecoveryTest {
         assertThat(count("tb_otbx_evt_t")).isEqualTo(1);
         verifyCalls(1, 1, 0);
         verify(openBankingClient).deposit(any(), any(), anyLong(),
-                eq(RECEIVER_FINTECH), anyLong(), anyLong(), any());
+                eq(RECEIVER_FINTECH), anyLong(), anyLong(), any(), isNull());
     }
 
     @ParameterizedTest(name = "{0} + {1} → {2}")
@@ -242,7 +243,7 @@ class TransferRecoveryTest {
                 "SUCCEEDED null | WITHDRAW 1 SUCCEEDED, DEPOSIT 1 REJECTED, DEPOSIT 2 SUCCEEDED");
         verifyCalls(1, 1, 0);
         verify(openBankingClient).deposit(eq("M202612345U000000001"), any(), eq(id), eq(RECEIVER_FINTECH), eq(1000L),
-                eq(7L), eq(SENDER_NAME));
+                eq(7L), eq(SENDER_NAME), isNull());
         assertThat(count("tb_otbx_evt_t")).isEqualTo(1);
     }
 
@@ -306,7 +307,7 @@ class TransferRecoveryTest {
 
         assertThat(state(id)).startsWith("FAILED DEPOSIT_REJECTED_RETURNED").endsWith("RETURN 3 SUCCEEDED");
         verifyCalls(0, 0, 1);
-        verify(openBankingClient).returnToSender(any(), any(), eq(id), eq(PRIMARY_FINTECH), eq(1000L), eq(7L), any());
+        verify(openBankingClient).returnToSender(any(), any(), eq(id), eq(PRIMARY_FINTECH), eq(1000L), eq(7L), any(), isNull());
     }
 
     @Test
@@ -519,12 +520,12 @@ class TransferRecoveryTest {
     }
 
     private void depositAnswers(TransferAnswer... answers) {
-        when(openBankingClient.deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any()))
+        when(openBankingClient.deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
                 .thenAnswer(inOrder(answers));
     }
 
     private void returnAnswers(TransferAnswer... answers) {
-        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any()))
+        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
                 .thenAnswer(inOrder(answers));
     }
 
@@ -543,9 +544,9 @@ class TransferRecoveryTest {
     private void verifyCalls(int inquiries, int deposits, int returns) {
         verify(openBankingClient, times(inquiries)).inquireResult(any(), any(), any(), anyLong());
         verify(openBankingClient, times(deposits))
-                .deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any());
+                .deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any());
         verify(openBankingClient, times(returns))
-                .returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any());
+                .returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any());
         verifyNoMoreInteractions(openBankingClient);
     }
 

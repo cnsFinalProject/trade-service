@@ -56,7 +56,7 @@ class OpenBankingClientResultTest {
              "bank_rsp_message":"","tran_amt":"300000"}""";
     private static final String OK = withResList("[" + ITEM + "]");
 
-    private record Received(String method, String path, String apiKey, String body) {
+    private record Received(String method, String path, String apiKey, List<String> mockFault, String body) {
     }
 
     private final List<Received> received = new CopyOnWriteArrayList<>();
@@ -73,7 +73,8 @@ class OpenBankingClientResultTest {
         server.createContext("/", exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             received.add(new Received(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
-                    exchange.getRequestHeaders().getFirst("X-API-Key"), body));
+                    exchange.getRequestHeaders().getFirst("X-API-Key"),
+                    exchange.getRequestHeaders().get("X-Mock-Fault"), body));
             handler.handle(exchange);
         });
         server.start();
@@ -111,6 +112,7 @@ class OpenBankingClientResultTest {
         assertThat(request.method()).isEqualTo("POST");
         assertThat(request.path()).isEqualTo("/v2.0/transfer/result");
         assertThat(request.apiKey()).isEqualTo(API_KEY);
+        assertThat(request.mockFault()).isNull();
         ObjectNode body = (ObjectNode) JsonMapper.shared().readTree(request.body());
         String tranDtime = body.remove("tran_dtime").stringValue();
         assertThat(tranDtime).matches("\\d{14}");

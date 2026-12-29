@@ -46,12 +46,12 @@ public class TransferSendService {
         return switch (step.getType()) {
             case WITHDRAW -> openBankingClient.withdraw(step.getBankTranId(), step.getRequestedAt(), transfer.getId(),
                     step.getFintechUseNum(), step.getAmount(), transfer.getSenderId(), transfer.getSenderName(),
-                    transfer.getReceiverName());
+                    transfer.getReceiverName(), null);
             case DEPOSIT -> openBankingClient.deposit(step.getBankTranId(), step.getRequestedAt(), transfer.getId(),
-                    step.getFintechUseNum(), step.getAmount(), transfer.getSenderId(), transfer.getSenderName());
+                    step.getFintechUseNum(), step.getAmount(), transfer.getSenderId(), transfer.getSenderName(), null);
             case RETURN -> openBankingClient.returnToSender(step.getBankTranId(), step.getRequestedAt(),
                     transfer.getId(), step.getFintechUseNum(), step.getAmount(), transfer.getSenderId(),
-                    transfer.getSenderName());
+                    transfer.getSenderName(), null);
         };
     }
 }
