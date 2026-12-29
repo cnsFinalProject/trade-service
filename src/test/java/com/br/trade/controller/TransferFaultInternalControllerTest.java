@@ -177,7 +177,7 @@ class TransferFaultInternalControllerTest {
                 "T-" + contractId, UUID.randomUUID().toString(), contractId, "L-1", 1000,
                 new Party(1, SENDER_FINTECH, SENDER_NAME), new Party(2, RECEIVER_FINTECH, RECEIVER_NAME),
                 List.of(new ScheduleItem("1", LocalDate.of(2027, 1, 31), 1000L)))).orElseThrow();
-        sendService.sendNew(withdraw);
+        sendService.sendNew(withdraw, 1);
         assertThat(jdbcClient.sql("SELECT stts_cd FROM tb_rmt_t WHERE sn = ?").param(withdraw.getTransferId())
                 .query(String.class).single()).isEqualTo("SUCCEEDED");
         return faults.stream().map(String::valueOf).toList();
