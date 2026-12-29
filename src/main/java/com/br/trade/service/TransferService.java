@@ -1,11 +1,15 @@
 package com.br.trade.service;
 
+import com.br.common.error.BusinessException;
+import com.br.common.error.CommonErrorCode;
 import com.br.common.event.EventPublisher;
 import com.br.common.event.ProcessedEvents;
 import com.br.common.persistence.Auditor;
 import com.br.common.persistence.ConditionalUpdate;
 import com.br.trade.dto.transfer.ScheduleItem;
 import com.br.trade.dto.transfer.TransferDisburseRequest;
+import com.br.trade.dto.transfer.TransferRepayRequest;
+import com.br.trade.entity.Installment;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferFailureCode;
 import com.br.trade.entity.TransferKind;
@@ -13,13 +17,17 @@ import com.br.trade.entity.TransferStatus;
 import com.br.trade.entity.TransferStep;
 import com.br.trade.entity.TransferStepType;
 import com.br.trade.event.TransferResultEvent;
+import com.br.trade.repository.InstallmentRepository;
 import com.br.trade.repository.TransferRepository;
 import com.br.trade.repository.TransferStepRepository;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -39,7 +47,9 @@ public class TransferService {
     /** tb_rpmt_inst_d.inst_indct_nm의 CHECK(ck_rpmt_inst_indct)와 같은 모양이다. */
     private static final Pattern LABEL = Pattern.compile("[1-9][0-9]*(-[1-9][0-9]*)*");
     private static final int LABEL_MAX_LENGTH = 20;
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
+    private final InstallmentRepository installmentRepository;
     private final TransferRepository transferRepository;
     private final TransferStepRepository stepRepository;
     private final BankTranIdGenerator bankTranIdGenerator;
@@ -118,17 +128,75 @@ public class TransferService {
             return Optional.empty();
         }
 
-        TransferStep withdraw = stepRepository.save(TransferStep.builder()
+        TransferStep withdraw = saveWithdraw(transfer, bankTranId);
+        log.info("대여 송금 접수 transferId={} contractId={}", transfer.getId(), request.contractId());
+        return Optional.of(withdraw);
+    }
+
+    /**
+     * 갚기를 접수하고 보낼 출금 단계를 준다. 은행은 이 트랜잭션이 커밋된 뒤에 부른다(P1).
+     * 같은 계약의 접수가 겹치지 않게 회차를 먼저 잠근 뒤 다시 검사한다. 잠그기 전에 다른 것을 읽으면
+     * 그때의 시점이 굳어, 잠금을 기다리는 동안 커밋된 앞 요청의 갚기가 안 보인다.
+     * P3: 같은 멱등 키가 동시에 와 유일 제약에 걸리면 예외를 그대로 올려 모두 되돌린다.
+     */
+    @Transactional
+    public TransferStep acceptRepayment(TransferRepayRequest request, Instant now) {
+        Installment installment = installmentRepository.findByContractIdForUpdate(request.contractId()).stream()
+                .filter(row -> row.getId() == request.installmentId()).findFirst().orElseThrow();
+        requireRepayable(installment, request.amount(), now);
+
+        String bankTranId = bankTranIdGenerator.next();
+        Transfer transfer = transferRepository.save(Transfer.builder()
+                .requestNo("R-" + LocalDate.ofInstant(now, KST).format(DateTimeFormatter.BASIC_ISO_DATE)
+                        + "-" + bankTranId.substring(bankTranId.length() - 9))
+                .idemKey(request.idemKey())
+                .contractId(installment.getContractId())
+                .contractNo(installment.getContractNo())
+                .kind(TransferKind.REPAY)
+                .installmentId(installment.getId())
+                .senderId(request.sender().userId())
+                .receiverId(request.receiver().userId())
+                .senderName(request.sender().name())
+                .receiverName(request.receiver().name())
+                .senderFintechUseNum(request.sender().fintechUseNum())
+                .receiverFintechUseNum(request.receiver().fintechUseNum())
+                .amount(installment.getAmount())
+                .requestedAt(now.truncatedTo(ChronoUnit.MILLIS))
+                .build());
+        TransferStep withdraw = saveWithdraw(transfer, bankTranId);
+        log.info("갚기 접수 transferId={} contractId={} installmentId={}",
+                transfer.getId(), transfer.getContractId(), transfer.getInstallmentId());
+        return withdraw;
+    }
+
+    /** 지금 갚을 수 있는 회차인지 본다. 아니면 이유에 맞는 오류를 던진다. 상환일은 한국 날짜로 본다. */
+    public void requireRepayable(Installment installment, long amount, Instant now) {
+        if (!InstallmentQueryService.REMAINING.contains(installment.getStatus())) {
+            throw new BusinessException(TradeErrorCode.INSTALLMENT_NOT_PAYABLE);
+        }
+        if (amount != installment.getAmount()) {
+            throw new BusinessException(CommonErrorCode.INVALID_STATE,
+                    Map.of("status", installment.getStatus().name()));
+        }
+        if (installment.getDueDate().isAfter(LocalDate.ofInstant(now, KST))) {
+            throw new BusinessException(TradeErrorCode.INSTALLMENT_NOT_DUE,
+                    Map.of("dueDate", installment.getDueDate().toString()));
+        }
+        transferRepository.findPendingRepayment(installment.getContractId()).ifPresent(pending -> {
+            throw new BusinessException(TradeErrorCode.REPAYMENT_IN_PROGRESS, Map.of("transferId", pending.getId()));
+        });
+    }
+
+    private TransferStep saveWithdraw(Transfer transfer, String bankTranId) {
+        return stepRepository.save(TransferStep.builder()
                 .transferId(transfer.getId())
                 .type(TransferStepType.WITHDRAW)
                 .seq(1)
                 .bankTranId(bankTranId)
-                .fintechUseNum(request.sender().fintechUseNum())
-                .amount(request.amount())
-                .requestedAt(requestedAt)
+                .fintechUseNum(transfer.getSenderFintechUseNum())
+                .amount(transfer.getAmount())
+                .requestedAt(transfer.getRequestedAt())
                 .build());
-        log.info("대여 송금 접수 transferId={} contractId={}", transfer.getId(), request.contractId());
-        return Optional.of(withdraw);
     }
 
     private void publishFailed(TransferDisburseRequest request, Long transferId, TransferFailureCode failureCode) {
