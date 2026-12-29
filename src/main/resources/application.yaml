@@ -51,3 +51,6 @@ br:
   # user 내부 API 주소. 이름과 기본값은 gateway와 같다
   user:
     base-url: ${USER_URL:http://user-service:8080}
+  # contract 내부 API 주소. 이름과 기본값은 gateway와 같다
+  contract:
+    base-url: ${CONTRACT_URL:http://contract-service:8080}

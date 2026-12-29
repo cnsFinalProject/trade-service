@@ -14,6 +14,9 @@ public interface InstallmentRepository extends JpaRepository<Installment, Long> 
     List<Installment> findByContractIdAndStatusInOrderByInstallmentNo(
             Long contractId, Collection<InstallmentStatus> statuses);
 
+    /** 계약의 모든 회차(대체된 것 포함). 회차 번호는 버전 안의 순서라 일정을 바꾼 계약은 상환일을 먼저 본다. */
+    List<Installment> findByContractIdOrderByDueDateAscContractVersionAscInstallmentNoAsc(Long contractId);
+
     /** 빌린 사람의 안 갚은 회차 중 until까지 갚을 것(밀린 것 포함). 회차에 회원이 없어 대여 송금을 받은 사람으로 찾는다. */
     @Query("""
             select i from Installment i

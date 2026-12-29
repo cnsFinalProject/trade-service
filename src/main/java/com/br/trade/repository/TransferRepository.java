@@ -39,6 +39,8 @@ public interface TransferRepository extends JpaRepository<Transfer, Long> {
             """)
     Optional<Transfer> findPendingRepayment(long contractId);
 
+    List<Transfer> findByContractIdAndKindAndStatus(Long contractId, TransferKind kind, TransferStatus status);
+
     /** 송금 줄을 잠그고 읽는다. 같은 송금의 결과 저장이 겹치지 않게 단계보다 먼저 잠근다. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select t from Transfer t where t.id = :id")
