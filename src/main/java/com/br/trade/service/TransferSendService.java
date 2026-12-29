@@ -26,9 +26,9 @@ public class TransferSendService {
     /** local · dev에만 있다. */
     private final Optional<TransferFaultService> transferFaultService;
 
-    /** 새로 접수한 송금을 처음 보낸다. 켜 둔 장애 시연(F-TR-21)이 있으면 꺼내, 이 송금의 고른 단계에만 붙인다. */
-    public void sendNew(TransferStep first) {
-        send(first, takeFault(first));
+    /** 새로 접수한 송금을 처음 보낸다. 보낸 사람이 켜 둔 장애 시연(F-TR-21)이 있으면 꺼내, 이 송금의 고른 단계에만 붙인다. */
+    public void sendNew(TransferStep first, long senderId) {
+        send(first, takeFault(first, senderId));
     }
 
     /** 멈춘 송금을 이어서 보낸다. 켜 둔 장애 시연을 꺼내지도 붙이지도 않는다. */
@@ -57,12 +57,11 @@ public class TransferSendService {
     }
 
     /** 장애를 꺼내다 실패해도 송금은 장애 없이 보낸다. */
-    private Armed takeFault(TransferStep first) {
+    private Armed takeFault(TransferStep first, long senderId) {
         if (transferFaultService.isEmpty()) {
             return null;
         }
         try {
-            long senderId = transferRepository.findById(first.getTransferId()).orElseThrow().getSenderId();
             return transferFaultService.get().take(senderId, first.getTransferId()).orElse(null);
         } catch (RuntimeException e) {
             log.error("장애 시연을 꺼내지 못해 장애 없이 보냄 transferId={} {}",

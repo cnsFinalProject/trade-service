@@ -1,0 +1,49 @@
+package com.br.trade.event;
+
+import com.br.trade.entity.Transfer;
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * EVT-01 알림 신호(trade → notification). 키는 contractId다. 값이 없는 칸도 빼지 않고 null로 보낸다.
+ *
+ * @param version       계약 버전. trade는 모르므로 늘 null
+ * @param targetUserIds 받을 사람. 여기 적은 사람에게만 간다
+ * @param senderUserId  돈을 보낸 사람. 갚기면 빌린 사람이고, notification이 이 값으로 받는 사람의 역할을 가른다
+ */
+public record SignalEvent(
+        Type type,
+        long contractId,
+        Integer version,
+        List<Long> targetUserIds,
+        Long lenderUserId,
+        Long borrowerUserId,
+        Boolean inPerson,
+        String actorNameMasked,
+        Long transferId,
+        Long senderUserId,
+        Long installmentId,
+        String label,
+        LocalDate dueDate,
+        Long amount
+) {
+
+    public static final String TOPIC = "signal";
+
+    public enum Type {
+        /** 갚은 돈이 도착함. 두 사람에게 간다 */
+        REPAID,
+        /** 돈이 빠지지 않음. 빌린 사람에게만 간다 */
+        REPAY_FAILED,
+        /** 입금이 거절돼 돌려줌. 빌린 사람에게만 간다 */
+        REPAY_RETURNED
+    }
+
+    /** 갚기의 결과. 보낸 사람이 빌린 사람이다. */
+    public static SignalEvent ofRepayment(Type type, Transfer repayment) {
+        long borrowerId = repayment.getSenderId();
+        return new SignalEvent(type, repayment.getContractId(), null,
+                type == Type.REPAID ? List.of(borrowerId, repayment.getReceiverId()) : List.of(borrowerId),
+                null, null, null, null, repayment.getId(), borrowerId, null, null, null, null);
+    }
+}

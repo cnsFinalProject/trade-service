@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.br.trade.entity.Installment;
+import com.br.trade.entity.InstallmentStatus;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferFailureCode;
 import com.br.trade.entity.TransferKind;
@@ -336,6 +337,42 @@ class TransferRepositoryTest {
         moveTo(saveStep(transfer, type, 1).getId(), status);
 
         assertThat(stepRepository.findSucceededWithdrawal(transfer.getId()).isPresent()).isEqualTo(found);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = InstallmentStatus.class, names = {"SCHEDULED", "OVERDUE"})
+    void 안_갚은_회차는_markPaid가_1줄을_바꾸고_갚은_금액과_수정자가_남는다(InstallmentStatus before) {
+        long id = saveInstallment(10L, 1, 1, "2027-01-31").getId();
+        long other = saveInstallment(10L, 1, 2, "2027-02-28").getId();
+        entityManager.createNativeQuery("update tb_rpmt_inst_d set int_clm_amt = 50, stts_cd = :status where sn = :id")
+                .setParameter("status", before.name()).setParameter("id", id).executeUpdate();
+
+        assertThat(installmentRepository.markPaid(id, ACTOR)).isEqualTo(1);
+
+        assertThat(installmentRepository.findStatus(id)).contains(InstallmentStatus.PAID);
+        Installment paid = installmentRepository.findById(id).orElseThrow();
+        assertThat(paid.getPaidPrincipal()).isEqualTo(1000L);
+        assertThat(paid.getPaidInterest()).isEqualTo(50L);
+        assertThat(paid.getUpdatedBy()).isEqualTo(ACTOR);
+        Installment untouched = installmentRepository.findById(other).orElseThrow();
+        assertThat(untouched.getStatus()).isEqualTo(InstallmentStatus.SCHEDULED);
+        assertThat(untouched.getPaidPrincipal()).isZero();
+        assertThat(untouched.getUpdatedBy()).isNotEqualTo(ACTOR);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = InstallmentStatus.class, names = {"PAID", "SUPERSEDED"})
+    void 갚았거나_대체된_회차는_markPaid가_0줄이고_그대로다(InstallmentStatus before) {
+        long id = saveInstallment(10L, 1, 1, "2027-01-31").getId();
+        entityManager.createNativeQuery(
+                        "update tb_rpmt_inst_d set pay_prn_amt = :paid, stts_cd = :status where sn = :id")
+                .setParameter("paid", before == InstallmentStatus.PAID ? 1000 : 0)
+                .setParameter("status", before.name()).setParameter("id", id).executeUpdate();
+
+        assertThat(installmentRepository.markPaid(id, ACTOR)).isZero();
+
+        assertThat(installmentRepository.findStatus(id)).contains(before);
+        assertThat(installmentRepository.findById(id).orElseThrow().getUpdatedBy()).isNotEqualTo(ACTOR);
     }
 
     private Installment saveInstallment(long contractId, int version, int no, String dueDate) {
