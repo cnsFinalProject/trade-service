@@ -6,6 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.br.common.client.FeignCommonConfig;
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
+import com.br.trade.dto.user.PinApprovalConsumeRequest;
+import com.br.trade.dto.user.PinApprovalConsumeRequest.Purpose;
+import com.br.trade.dto.user.PinApprovalConsumeResponse;
 import com.br.trade.dto.user.TransferAccountResponse;
 import com.br.trade.dto.user.UserSummaryResponse;
 import com.sun.net.httpserver.HttpServer;
@@ -40,6 +43,7 @@ class UserClientTest {
     private static volatile long delayMillis;
     private static volatile String path;
     private static volatile String token;
+    private static volatile String requestBody;
 
     @Autowired
     UserClient userClient;
@@ -81,6 +85,21 @@ class UserClientTest {
     }
 
     @Test
+    void PIN_승인_토큰을_본문에_실어_쓰고_toString에는_토큰이_없다() {
+        PinApprovalConsumeRequest request =
+                new PinApprovalConsumeRequest("fake-approval-token", 7L, Purpose.REPAY, 31L, "fake-operation-id");
+
+        assertThat(userClient.consumePinApproval(request))
+                .isEqualTo(new PinApprovalConsumeResponse(false, "ALREADY_USED"));
+
+        assertThat(path).isEqualTo("/internal/approvals/consume");
+        assertThat(token).isEqualTo("test-service-token");
+        assertThat(requestBody).isEqualTo("""
+                {"approvalToken":"fake-approval-token","userId":7,"purpose":"REPAY","targetId":31,"operationId":"fake-operation-id"}""");
+        assertThat(request.toString()).doesNotContain("fake-approval-token");
+    }
+
+    @Test
     void 상대가_5xx면_UPSTREAM_UNAVAILABLE이고_다시_부르지_않는다() {
         status = 500;
 
@@ -107,9 +126,11 @@ class UserClientTest {
                 calls.incrementAndGet();
                 path = exchange.getRequestURI().getPath();
                 token = exchange.getRequestHeaders().getFirst("X-Service-Token");
+                requestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 sleep(delayMillis);
                 byte[] body = (path.endsWith("/transfer-account")
                         ? "{\"fintechUseNum\":\"FAKE-FINTECH-NUM-1\",\"bankCode\":\"901\",\"holderName\":\"가짜이름\"}"
+                        : path.endsWith("/consume") ? "{\"valid\":false,\"reason\":\"ALREADY_USED\"}"
                         : "{\"name\":\"가짜이름\",\"status\":\"PENDING\",\"pinSet\":false}")
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
