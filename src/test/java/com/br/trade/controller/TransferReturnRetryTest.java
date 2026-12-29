@@ -5,6 +5,7 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -172,7 +173,7 @@ class TransferReturnRetryTest {
         CountDownLatch bankCalled = new CountDownLatch(1);
         CountDownLatch bankMayAnswer = new CountDownLatch(1);
         List<String> seenByBank = new ArrayList<>();
-        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any()))
+        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
                 .thenAnswer(call -> {
                     seenByBank.add("트랜잭션 " + TransactionSynchronizationManager.isActualTransactionActive());
                     seenByBank.add(state()); // 트랜잭션이 없어 커밋된 것만 보인다
@@ -200,7 +201,7 @@ class TransferReturnRetryTest {
         assertThat(returned.getAmount()).isEqualTo(1000);
         assertThat(returned.getBankTranId()).isEqualTo("M202612345U000000001");
         verify(openBankingClient).returnToSender(returned.getBankTranId(), returned.getRequestedAt(), transferId,
-                PRIMARY_FINTECH, 1000, SENDER_ID, SENDER_NAME);
+                PRIMARY_FINTECH, 1000, SENDER_ID, SENDER_NAME, null);
         verifyNoMoreInteractions(openBankingClient);
         assertThat(userPath).isEqualTo("/internal/users/7/transfer-account");
         // P5: 옛 단계와 송금에 저장된 계좌는 그대로다
@@ -434,13 +435,13 @@ class TransferReturnRetryTest {
     }
 
     private void bankAnswers(TransferAnswer answer) {
-        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any()))
+        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
                 .thenReturn(answer);
     }
 
     private void verifySent(int returns) {
         verify(openBankingClient, times(returns))
-                .returnToSender(any(), any(), eq(transferId), eq(PRIMARY_FINTECH), eq(1000L), eq(SENDER_ID), any());
+                .returnToSender(any(), any(), eq(transferId), eq(PRIMARY_FINTECH), eq(1000L), eq(SENDER_ID), any(), isNull());
         verifyNoMoreInteractions(openBankingClient);
     }
 

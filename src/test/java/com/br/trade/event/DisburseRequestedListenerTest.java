@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -93,9 +94,9 @@ class DisburseRequestedListenerTest {
     @BeforeEach
     void setUp() {
         contractId = CONTRACT_IDS.incrementAndGet();
-        when(openBankingClient.withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
+        when(openBankingClient.withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any(), any()))
                 .thenAnswer(call -> succeed("출금", call));
-        when(openBankingClient.deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any()))
+        when(openBankingClient.deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
                 .thenAnswer(call -> succeed("입금", call));
     }
 
@@ -129,18 +130,18 @@ class DisburseRequestedListenerTest {
                 + "\"depositedAt\":\"2026-12-28T15:30:01.456Z\"}");
         verify(openBankingClient).withdraw(any(), any(), anyLong(), eq(LENDER_FINTECH),
                 eq(1000L), eq(1L),
-                eq(LENDER_NAME), eq(BORROWER_NAME));
+                eq(LENDER_NAME), eq(BORROWER_NAME), isNull());
         verify(openBankingClient).deposit(any(), any(), anyLong(), eq(BORROWER_FINTECH),
                 eq(1000L), eq(1L),
-                eq(LENDER_NAME));
+                eq(LENDER_NAME), isNull());
     }
 
     @Test
     void 입금이_거절되면_보낸_사람에게_반환하고_실패를_한_번_알린다() {
         // when(...)으로 다시 걸면 setUp의 가짜 응답이 한 번 실행된다
         doAnswer(call -> answer("입금", call, "A0002", "423"))
-                .when(openBankingClient).deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any());
-        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any()))
+                .when(openBankingClient).deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any());
+        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
                 .thenAnswer(call -> succeed("반환", call));
         String eventId = newId();
         String body = event("T-" + contractId, newId(), ONE_ROW);
@@ -165,7 +166,7 @@ class DisburseRequestedListenerTest {
                 + ",\"contractId\":" + contractId + ",\"result\":\"FAILED\","
                 + "\"failureCode\":\"DEPOSIT_REJECTED_RETURNED\",\"depositedAt\":null}");
         verify(openBankingClient).returnToSender(any(), any(), eq(transferId), eq(LENDER_FINTECH),
-                eq(1000L), eq(1L), eq(LENDER_NAME));
+                eq(1000L), eq(1L), eq(LENDER_NAME), isNull());
     }
 
     @Test
@@ -184,8 +185,8 @@ class DisburseRequestedListenerTest {
                 .query(Long.class).single()).isEqualTo(1);
         assertThat(steps()).hasSize(2);
         assertThat(events(contractId)).singleElement().asString().contains("\"SUCCEEDED\"");
-        verify(openBankingClient, times(1)).withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any());
-        verify(openBankingClient, times(1)).deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any());
+        verify(openBankingClient, times(1)).withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any(), any());
+        verify(openBankingClient, times(1)).deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any());
         verifyNoMoreInteractions(openBankingClient);
     }
 

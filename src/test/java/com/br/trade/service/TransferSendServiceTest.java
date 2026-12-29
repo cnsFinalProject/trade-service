@@ -121,9 +121,9 @@ class TransferSendServiceTest {
                 .filter(step -> !step.getId().equals(withdraw.getId())).findFirst().orElseThrow();
         long transferId = withdraw.getTransferId();
         verify(openBankingClient).withdraw(withdraw.getBankTranId(), withdraw.getRequestedAt(), transferId,
-                SENDER_FINTECH, 1000, 1, SENDER_NAME, RECEIVER_NAME);
+                SENDER_FINTECH, 1000, 1, SENDER_NAME, RECEIVER_NAME, null);
         verify(openBankingClient).deposit(deposit.getBankTranId(), deposit.getRequestedAt(), transferId,
-                RECEIVER_FINTECH, 1000, 1, SENDER_NAME);
+                RECEIVER_FINTECH, 1000, 1, SENDER_NAME, null);
         verifyNoMoreInteractions(openBankingClient);
         assertThat(state()).containsExactly("송금 SUCCEEDED null", "WITHDRAW SUCCEEDED", "DEPOSIT SUCCEEDED");
         assertThat(installmentRepository.count()).isEqualTo(1);
@@ -165,7 +165,7 @@ class TransferSendServiceTest {
                          "bank_tran_id":"M202612345U999999999"}""", MediaType.APPLICATION_JSON));
         OpenBankingClient realClient = new OpenBankingClient(builder,
                 new OpenBankingProperties(null, "http://localhost:9999", "fake-test-key-0000", null, null));
-        when(openBankingClient.withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
+        when(openBankingClient.withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any(), any()))
                 .thenAnswer(call -> call.getMethod().invoke(realClient, call.getArguments()));
 
         sendService.send(accept());
@@ -211,7 +211,7 @@ class TransferSendServiceTest {
         TransferStep returned = stepRepository.findAll().stream()
                 .filter(step -> step.getType() == TransferStepType.RETURN).findFirst().orElseThrow();
         verify(openBankingClient).returnToSender(returned.getBankTranId(), returned.getRequestedAt(),
-                withdraw.getTransferId(), SENDER_FINTECH, 1000, 1, SENDER_NAME);
+                withdraw.getTransferId(), SENDER_FINTECH, 1000, 1, SENDER_NAME, null);
         verifySent(1, 1, 1);
         assertThat(eventCount()).isEqualTo(1);
         assertThat(installmentRepository.count()).isZero();
@@ -283,7 +283,7 @@ class TransferSendServiceTest {
 
     @Test
     void 보내다가_예상하지_못한_예외가_나면_단계와_예외_종류만_남기고_끝낸다(CapturedOutput output) {
-        when(openBankingClient.withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
+        when(openBankingClient.withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("예외 문장 " + SENDER_NAME));
         TransferStep withdraw = accept();
 
@@ -317,16 +317,16 @@ class TransferSendServiceTest {
     }
 
     private void withdrawAnswers(TransferAnswer answer) {
-        when(openBankingClient.withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
+        when(openBankingClient.withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any(), any()))
                 .thenReturn(answer);
     }
 
     private void depositAnswers(TransferAnswer answer) {
-        when(openBankingClient.deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any())).thenReturn(answer);
+        when(openBankingClient.deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any())).thenReturn(answer);
     }
 
     private void returnAnswers(TransferAnswer answer) {
-        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any()))
+        when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
                 .thenReturn(answer);
     }
 
@@ -336,11 +336,11 @@ class TransferSendServiceTest {
 
     private void verifySent(int withdraws, int deposits, int returns) {
         verify(openBankingClient, times(withdraws))
-                .withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any());
+                .withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any(), any());
         verify(openBankingClient, times(deposits))
-                .deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any());
+                .deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any());
         verify(openBankingClient, times(returns))
-                .returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any());
+                .returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any());
         verifyNoMoreInteractions(openBankingClient);
     }
 
