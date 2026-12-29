@@ -40,7 +40,7 @@ public class DisburseRequestedListener {
     @KafkaListener(topics = DisburseRequestedEvent.TOPIC)
     public void on(ConsumerRecord<String, String> record) {
         TransferDisburseRequest request = toRequest(read(record.value()));
-        transferService.acceptDisbursement(record, request).ifPresent(transferSendService::send);
+        transferService.acceptDisbursement(record, request).ifPresent(transferSendService::sendNew);
     }
 
     /** 다시 해도 같은 본문이라 IllegalArgumentException으로 바로 DLT에 보낸다. Jackson 예외에는 본문이 들어 있어 원인으로 붙이지 않는다. */
