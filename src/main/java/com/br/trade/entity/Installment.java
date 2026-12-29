@@ -15,7 +15,7 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
-/** tb_rpmt_inst_d · 상환 회차. 대여 송금의 입금이 끝나면 만든다. 갚은 금액 · 연체 알림 칸은 쓰는 단계에서 넣고, 그전에는 DB 기본값으로 남는다. */
+/** tb_rpmt_inst_d · 상환 회차. 대여 송금의 입금이 끝나면 만든다. 갚음은 {@link com.br.trade.repository.InstallmentRepository#markPaid}로만 바꾼다(P4). 연체 알림 칸은 쓰는 단계에서 넣고, 그전에는 DB 기본값으로 남는다. */
 @Entity
 @Table(name = "tb_rpmt_inst_d")
 @Getter
@@ -58,6 +58,13 @@ public class Installment extends BaseTimeEntity {
     /** 원금 + 이자. DB가 계산하는 생성 칼럼이라 넣거나 고칠 수 없다 */
     @Column(name = "clm_amt", insertable = false, updatable = false)
     private long amount;
+
+    /** 갚은 원금 · 이자. 나눠 갚기가 없어 PAID면 청구한 값과 같고 아니면 0이다(DB CHECK) */
+    @Column(name = "pay_prn_amt", nullable = false)
+    private long paidPrincipal;
+
+    @Column(name = "pay_int_amt", nullable = false)
+    private long paidInterest;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "stts_cd", nullable = false, length = 20)
