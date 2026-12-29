@@ -19,3 +19,5 @@ server:
 br:
   user:
     base-url: ${USER_URL:http://localhost:8089}
+  contract:
+    base-url: ${CONTRACT_URL:http://localhost:8082}
