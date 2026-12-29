@@ -10,6 +10,11 @@ import static org.mockito.Mockito.when;
 
 import com.br.trade.HomeTestData;
 import com.br.trade.client.ContractClient;
+import com.br.trade.dto.home.CalendarResponse;
+import com.br.trade.dto.home.CalendarResponse.Day;
+import com.br.trade.dto.home.CalendarResponse.Direction;
+import com.br.trade.dto.home.CalendarResponse.Item;
+import com.br.trade.dto.home.CalendarResponse.Overdue;
 import com.br.trade.dto.home.SummaryResponse;
 import com.br.trade.dto.home.SummaryResponse.Contract;
 import com.br.trade.dto.home.SummaryResponse.Role;
@@ -22,6 +27,7 @@ import jakarta.persistence.EntityManagerFactory;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
 import org.hibernate.SessionFactory;
@@ -33,6 +39,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -129,6 +136,7 @@ class HomeQueryServiceTest {
         data.installment(LENT, 1, 1, "1", "2027-01-31", 1000, "SCHEDULED");
 
         assertThat(summary(ME)).isEqualTo(new SummaryResponse(0, 0, List.of()));
+        assertThat(calendar("2027-01")).isEqualTo(new CalendarResponse(0, 0, List.of()));
         verifyNoInteractions(installmentRepository);
     }
 
@@ -139,6 +147,8 @@ class HomeQueryServiceTest {
 
         assertThat(summary(ME).contracts()).isEmpty();
         assertThat(summary(PEER).contracts()).isEmpty();
+        data.installment(LENT, 1, 1, "1", "2027-01-31", 1000, "SCHEDULED");
+        assertThat(calendar("2027-01").days()).isEmpty();
     }
 
     @Test
@@ -149,18 +159,23 @@ class HomeQueryServiceTest {
 
         assertThat(summary(ME).contracts()).hasSize(1);
         assertThat(summary(ME).toReceive()).isEqualTo(1000);
+        assertThat(calendar("2027-01").receiveTotal()).isEqualTo(1000);
+        assertThat(items("2027-01")).hasSize(1);
     }
 
     @Test
     void 계약이_늘어도_쿼리_수가_같다() {
         addContract(1);
         long summaryOfOne = countQueries(() -> summary(ME));
+        long calendarOfOne = countQueries(() -> calendar("2027-01"));
         for (int contractId = 2; contractId <= 5; contractId++) {
             addContract(contractId);
         }
 
         assertThat(summary(ME).contracts()).hasSize(5);
         assertThat(countQueries(() -> summary(ME))).isEqualTo(summaryOfOne).isEqualTo(2);
+        assertThat(items("2027-01")).hasSize(10);
+        assertThat(countQueries(() -> calendar("2027-01"))).isEqualTo(calendarOfOne).isEqualTo(2);
     }
 
     // API-TR-01
@@ -298,6 +313,180 @@ class HomeQueryServiceTest {
         assertThat(before.contracts()).singleElement().satisfies(contract -> assertThat(contract.installments())
                 .extracting(SummaryResponse.Item::status).containsExactly(InstallmentStatus.SCHEDULED));
         assertThat(after).isEqualTo(new SummaryResponse(0, 0, List.of()));
+    }
+
+    // API-TR-02
+
+    @ParameterizedTest
+    @CsvSource({
+            "2027-01, 2026-12-31, 2027-01-01, 2027-01-31, 2027-02-01",
+            "2027-02, 2027-01-31, 2027-02-01, 2027-02-28, 2027-03-01",
+            "2028-02, 2028-01-31, 2028-02-01, 2028-02-29, 2028-03-01",
+            "2026-12, 2026-11-30, 2026-12-01, 2026-12-31, 2027-01-01"})
+    void 그_달_1일부터_말일까지만_날짜_순서로_나온다(String month, String before, String first, String last, String after) {
+        data.disburse(LENT, ME, PEER);
+        data.installment(LENT, 1, 1, "1", before, 1, "SCHEDULED");
+        data.installment(LENT, 1, 2, "2", first, 10, "SCHEDULED");
+        data.installment(LENT, 1, 3, "3", last, 100, "SCHEDULED");
+        data.installment(LENT, 1, 4, "4", after, 1000, "SCHEDULED");
+
+        assertThat(calendar(month).days()).extracting(Day::date)
+                .containsExactly(LocalDate.parse(first), LocalDate.parse(last));
+        assertThat(calendar(month).receiveTotal()).isEqualTo(110);
+    }
+
+    @Test
+    void 같은_날_받을_것과_갚을_것이_보는_사람에_맞게_계약_순서로_나온다() {
+        data.disburse(BORROWED, STRANGER, ME);
+        long borrowed = data.installment(BORROWED, 1, 1, "1", "2027-01-31", 500, "SCHEDULED");
+        data.disburse(LENT, ME, PEER);
+        long lent = data.installment(LENT, 1, 1, "1", "2027-01-31", 1000, "SCHEDULED");
+
+        assertThat(calendar("2027-01")).isEqualTo(new CalendarResponse(1000, 500, List.of(
+                new Day(LocalDate.parse("2027-01-31"), List.of(
+                        new Item(LENT, lent, "1", Direction.RECEIVE, 1000, InstallmentStatus.SCHEDULED,
+                                HomeTestData.NAME + PEER, List.of()),
+                        new Item(BORROWED, borrowed, "1", Direction.REPAY, 500, InstallmentStatus.SCHEDULED,
+                                HomeTestData.NAME + STRANGER, List.of()))))));
+        assertThat(service.getCalendar(PEER, YearMonth.parse("2027-01")).days().getFirst().items())
+                .extracting(Item::contractId, Item::direction, Item::peerName)
+                .containsExactly(tuple(LENT, Direction.REPAY, HomeTestData.NAME + ME));
+    }
+
+    @Test
+    void 합계에_갚은_회차는_넣고_밀린_회차와_대체된_회차는_뺀다() {
+        data.disburse(LENT, ME, PEER);
+        data.installment(LENT, 1, 1, "1", "2026-12-31", 1, "OVERDUE");
+        data.installment(LENT, 1, 2, "2", "2027-01-05", 10, "PAID");
+        data.installment(LENT, 1, 3, "3", "2027-01-25", 100, "SUPERSEDED");
+        data.installment(LENT, 2, 1, "3-1", "2027-01-31", 1000, "SCHEDULED");
+
+        assertThat(calendar("2027-01").receiveTotal()).isEqualTo(1010);
+        assertThat(items("2027-01")).extracting(Item::label).containsExactly("2", "3-1");
+    }
+
+    @Test
+    void 다_갚은_계약의_회차도_나온다() {
+        data.disburse(BORROWED, PEER, ME);
+        data.installment(BORROWED, 1, 1, "1", "2026-12-31", 700, "PAID");
+
+        assertThat(calendar("2026-12").repayTotal()).isEqualTo(700);
+        assertThat(items("2026-12")).extracting(Item::status).containsExactly(InstallmentStatus.PAID);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"2027-01", "2027-02"})
+    void 밀린_회차는_갚은_항목을_건너뛰고_안_갚은_첫_항목에만_상환일_순서로_붙는다(String month) {
+        data.disburse(LENT, ME, PEER);
+        long second = data.installment(LENT, 1, 2, "2", "2026-12-31", 20, "OVERDUE");
+        long first = data.installment(LENT, 1, 1, "1", "2026-11-30", 10, "OVERDUE");
+        data.installment(LENT, 1, 3, "3", month + "-05", 100, "PAID");
+        data.installment(LENT, 1, 4, "4", month + "-25", 100, "SCHEDULED");
+        data.installment(LENT, 1, 5, "5", month + "-28", 100, "SCHEDULED");
+
+        assertThat(items(month)).extracting(Item::label, Item::overdue).containsExactly(
+                tuple("3", List.of()),
+                tuple("4", List.of(new Overdue(first, "1", LocalDate.parse("2026-11-30"), 10),
+                        new Overdue(second, "2", LocalDate.parse("2026-12-31"), 20))),
+                tuple("5", List.of()));
+        assertThat(calendar(month).receiveTotal()).isEqualTo(300);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void 붙일_항목이_없으면_이번_달에만_오늘_날짜의_항목으로_주고_합계에서_뺀다(boolean paidThisMonth) {
+        data.disburse(BORROWED, PEER, ME);
+        long second = data.installment(BORROWED, 1, 2, "2", "2026-12-31", 20, "OVERDUE");
+        long first = data.installment(BORROWED, 1, 1, "1", "2026-11-30", 10, "OVERDUE");
+        if (paidThisMonth) {
+            // 오늘이 상환일인 갚은 회차. 같은 날이면 상환일이 이른 밀린 회차가 앞이다
+            data.installment(BORROWED, 1, 3, "3", "2027-01-20", 100, "PAID");
+            data.installment(BORROWED, 1, 4, "4", "2027-02-20", 100, "PAID");
+        }
+
+        CalendarResponse thisMonth = calendar("2027-01");
+        assertThat(thisMonth.repayTotal()).isEqualTo(paidThisMonth ? 100 : 0);
+        assertThat(thisMonth.days()).singleElement().satisfies(day -> {
+            assertThat(day.date()).isEqualTo("2027-01-20");
+            assertThat(day.items()).hasSize(paidThisMonth ? 3 : 2);
+            assertThat(day.items().subList(0, 2)).containsExactly(
+                    new Item(BORROWED, first, "1", Direction.REPAY, 10, InstallmentStatus.OVERDUE,
+                            HomeTestData.NAME + PEER, List.of()),
+                    new Item(BORROWED, second, "2", Direction.REPAY, 20, InstallmentStatus.OVERDUE,
+                            HomeTestData.NAME + PEER, List.of()));
+        });
+        assertThat(items("2027-02")).extracting(Item::label)
+                .containsExactlyElementsOf(paidThisMonth ? List.of("4") : List.of());
+        assertThat(items("2027-02")).allSatisfy(item -> assertThat(item.overdue()).isEmpty());
+    }
+
+    @Test
+    void 밀린_회차는_계약마다_따로_다루고_오늘_항목은_원래_있던_날에_합쳐진다() {
+        data.disburse(LENT, ME, PEER);
+        data.installment(LENT, 1, 1, "1", "2026-12-31", 10, "OVERDUE");
+        data.disburse(BORROWED, PEER, ME);
+        long late = data.installment(BORROWED, 1, 1, "1", "2026-12-15", 20, "OVERDUE");
+        data.installment(BORROWED, 1, 2, "2", "2027-01-20", 200, "SCHEDULED");
+
+        CalendarResponse response = calendar("2027-01");
+
+        assertThat(response.days()).singleElement().satisfies(day -> assertThat(day.items())
+                .extracting(Item::contractId, Item::label, Item::status, Item::overdue).containsExactly(
+                        tuple(LENT, "1", InstallmentStatus.OVERDUE, List.of()),
+                        tuple(BORROWED, "2", InstallmentStatus.SCHEDULED,
+                                List.of(new Overdue(late, "1", LocalDate.parse("2026-12-15"), 20)))));
+        assertThat(response.receiveTotal()).isZero();
+        assertThat(response.repayTotal()).isEqualTo(200);
+    }
+
+    @Test
+    void 이번_달_안에서_밀린_회차는_자기_날짜에_한_번만_나온다() {
+        data.disburse(LENT, ME, PEER);
+        data.installment(LENT, 1, 1, "1", "2027-01-01", 10, "OVERDUE");
+        data.installment(LENT, 1, 2, "2", "2027-01-31", 10, "SCHEDULED");
+
+        assertThat(calendar("2027-01").days()).extracting(Day::date)
+                .containsExactly(LocalDate.parse("2027-01-01"), LocalDate.parse("2027-01-31"));
+        assertThat(items("2027-01")).extracting(Item::status, Item::overdue).containsExactly(
+                tuple(InstallmentStatus.OVERDUE, List.of()), tuple(InstallmentStatus.SCHEDULED, List.of()));
+        assertThat(calendar("2027-01").receiveTotal()).isEqualTo(20);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2027-01-31T14:59:59.999Z, 2027-01, 2027-01-31", "2027-01-31T15:00:00Z, 2027-02, 2027-02-01"})
+    void 이번_달은_한국_자정에_바뀐다(String now, String thisMonth, LocalDate today) {
+        when(clock.instant()).thenReturn(Instant.parse(now));
+        data.disburse(LENT, ME, PEER);
+        data.installment(LENT, 1, 1, "1", "2026-12-31", 10, "OVERDUE");
+
+        assertThat(calendar(thisMonth).days()).extracting(Day::date).containsExactly(today);
+        assertThat(calendar(thisMonth.equals("2027-01") ? "2027-02" : "2027-01").days()).isEmpty();
+    }
+
+    @Test
+    void 일정도_읽는_사이에_갚기가_끝나면_앞_시점의_값을_준다() {
+        data.disburse(LENT, ME, PEER);
+        long id = data.installment(LENT, 1, 1, "1", "2027-01-31", 1000, "SCHEDULED");
+        payBeforeInstallmentsAreRead(id);
+
+        assertThat(items("2027-01")).extracting(Item::status).containsExactly(InstallmentStatus.SCHEDULED);
+        assertThat(items("2027-01")).extracting(Item::status).containsExactly(InstallmentStatus.PAID);
+    }
+
+    @Test
+    void 일정_항목을_글자로_바꿔도_이름이_없다() {
+        data.disburse(LENT, ME, PEER);
+        data.installment(LENT, 1, 1, "1", "2027-01-31", 1000, "SCHEDULED");
+
+        assertThat(calendar("2027-01").toString()).contains("contractId=10").doesNotContain(HomeTestData.NAME);
+    }
+
+    private CalendarResponse calendar(String month) {
+        return service.getCalendar(ME, YearMonth.parse(month));
+    }
+
+    private List<Item> items(String month) {
+        return calendar(month).days().stream().flatMap(day -> day.items().stream()).toList();
     }
 
     private SummaryResponse summary(long userId) {
