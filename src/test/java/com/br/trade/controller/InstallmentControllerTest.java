@@ -179,6 +179,15 @@ class InstallmentControllerTest {
     }
 
     @Test
+    void contract만_송금이_끝났다고_하면_500이다() throws Exception {
+        contractBody = "{\"isParty\":true,\"role\":\"LENDER\",\"status\":\"REPAYING\",\"disbursed\":true}";
+
+        call("10", LENDER).andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andExpect(jsonPath("$.details").isEmpty());
+    }
+
+    @Test
     void 없는_계약이면_404_CONTRACT_NOT_FOUND다() throws Exception {
         contractStatus = 404;
         contractBody = """

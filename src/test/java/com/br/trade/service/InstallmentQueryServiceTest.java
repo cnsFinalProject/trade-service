@@ -157,10 +157,11 @@ class InstallmentQueryServiceTest {
     }
 
     @Test
-    void contract만_송금이_끝났다고_하면_빈_응답에_WARN을_한_줄_남긴다(CapturedOutput output) {
+    void contract만_송금이_끝났다고_하면_INTERNAL_ERROR이고_WARN을_한_줄_남긴다(CapturedOutput output) {
         when(contractClient.getParty(CONTRACT_ID, LENDER)).thenReturn(new ContractPartyResponse(true, true));
 
-        assertEmpty(get(LENDER));
+        assertThatThrownBy(() -> get(LENDER)).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(CommonErrorCode.INTERNAL_ERROR));
 
         assertThat(output.getAll().lines().filter(line -> line.contains("기록이 없음")))
                 .singleElement().asString().contains("WARN").endsWith("contractId=10");

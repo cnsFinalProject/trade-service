@@ -76,7 +76,7 @@ public class InstallmentQueryService {
 
     /**
      * API-TR-03. 당사자인지는 실패하지 않은 대여 송금의 두 사람으로 보고, 그런 송금이 없을 때만 contract에 묻는다.
-     * 대여 송금이 끝나기 전이면 빈 응답이다.
+     * 대여 송금이 끝나기 전이면 빈 응답이다. contract만 끝났다고 하면 갚을 돈이 없는 것처럼 보이지 않게 500으로 답한다.
      */
     public InstallmentListResponse getInstallments(long contractId, long userId, boolean includeSuperseded) {
         Optional<InstallmentListResponse> found = snapshot.execute(tx ->
@@ -92,6 +92,7 @@ public class InstallmentQueryService {
         }
         if (party.disbursed()) {
             log.warn("contract는 대여 송금이 끝났다는데 trade에 기록이 없음 contractId={}", contractId);
+            throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
         }
         return InstallmentListResponse.EMPTY;
     }
