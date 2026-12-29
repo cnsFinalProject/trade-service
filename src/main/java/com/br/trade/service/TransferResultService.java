@@ -9,10 +9,13 @@ import com.br.trade.dto.transfer.ScheduleItem;
 import com.br.trade.entity.Installment;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferFailureCode;
+import com.br.trade.entity.TransferKind;
 import com.br.trade.entity.TransferStatus;
 import com.br.trade.entity.TransferStep;
 import com.br.trade.entity.TransferStepStatus;
 import com.br.trade.entity.TransferStepType;
+import com.br.trade.event.RepaymentRecordedEvent;
+import com.br.trade.event.SignalEvent;
 import com.br.trade.event.TransferResultEvent;
 import com.br.trade.repository.InstallmentRepository;
 import com.br.trade.repository.TransferRepository;
@@ -62,7 +65,7 @@ public class TransferResultService {
         }
         return switch (step.getType()) {
             case WITHDRAW -> afterWithdraw(transfer, result);
-            case DEPOSIT -> afterDeposit(transfer, result);
+            case DEPOSIT -> afterDeposit(transfer, step, result);
             case RETURN -> {
                 afterReturn(transfer, result);
                 yield Optional.empty();
@@ -122,9 +125,16 @@ public class TransferResultService {
         };
     }
 
-    private Optional<TransferStep> afterDeposit(Transfer transfer, TransferResult result) {
+    private Optional<TransferStep> afterDeposit(Transfer transfer, TransferStep deposit, TransferResult result) {
         switch (result.outcome()) {
-            case SUCCEEDED -> complete(transfer, result.completedAt());
+            case SUCCEEDED -> {
+                settle(transfer, TransferStatus.SUCCEEDED, null, result.completedAt());
+                if (transfer.getKind() == TransferKind.REPAY) {
+                    completeRepayment(transfer, deposit, result.completedAt());
+                } else {
+                    completeDisbursement(transfer, result.completedAt());
+                }
+            }
             case REJECTED -> {
                 changeStatus(transfer, TransferStatus.REQUESTED);
                 log.warn("입금이 거절돼 보낸 사람에게 반환함 transferId={} contractId={} bank_rsp_code={}",
@@ -175,9 +185,8 @@ public class TransferResultService {
                 .build());
     }
 
-    /** 입금까지 끝난 대여 송금. 상태 · 회차 · EVT-03을 한 트랜잭션에 저장한다. */
-    private void complete(Transfer transfer, Instant depositedAt) {
-        settle(transfer, TransferStatus.SUCCEEDED, null, depositedAt);
+    /** 입금까지 끝난 대여 송금. 송금 상태와 같은 트랜잭션에 회차 · EVT-03을 저장한다. */
+    private void completeDisbursement(Transfer transfer, Instant depositedAt) {
         ScheduleItem[] schedule = jsonMapper.readValue(transfer.getSchedule(), ScheduleItem[].class);
         List<Installment> installments = new ArrayList<>();
         for (ScheduleItem item : schedule) {
@@ -193,15 +202,44 @@ public class TransferResultService {
                     .build());
         }
         installmentRepository.saveAll(installments);
-        publish(transfer, TransferResultEvent.succeeded(
+        publish(transfer, TransferResultEvent.TOPIC, TransferResultEvent.succeeded(
                 transfer.getRequestNo(), transfer.getId(), transfer.getContractId(), depositedAt));
     }
 
-    /** 돈이 빠지지 않았거나 보낸 사람에게 돌아간 것이 확실할 때만 부른다. */
+    /**
+     * 입금까지 끝난 갚기. 송금 상태와 같은 트랜잭션에 회차 갚음 · EVT-08 · 알림 신호를 저장한다.
+     * P4: 회차를 못 바꾸면(이미 갚았거나 대체됨) 예외로 모두 되돌린다.
+     */
+    private void completeRepayment(Transfer transfer, TransferStep deposit, Instant depositedAt) {
+        long installmentId = transfer.getInstallmentId();
+        ConditionalUpdate.require(installmentRepository.markPaid(installmentId, Auditor.current()),
+                () -> installmentRepository.findStatus(installmentId).orElse(null));
+        log.info("회차 갚음 installmentId={} contractId={} transferId={}",
+                installmentId, transfer.getContractId(), transfer.getId());
+        TransferStep withdraw = stepRepository.findSucceededWithdrawal(transfer.getId()).orElseThrow(
+                () -> new IllegalStateException("성공한 출금 없이 입금이 끝난 갚기 transferId=" + transfer.getId()));
+        List<Installment> unpaid = installmentRepository.findByContractIdAndStatusInOrderByInstallmentNo(
+                transfer.getContractId(), InstallmentQueryService.REMAINING);
+        publish(transfer, RepaymentRecordedEvent.TOPIC, RepaymentRecordedEvent.of(transfer,
+                installmentRepository.findById(installmentId).orElseThrow(), unpaid, depositedAt,
+                withdraw.getBankTranId(), deposit.getBankTranId()));
+        // 마지막 회차면 REPAID 대신 완납(EVT-09 · FULLY_PAID)을 여기서 보낸다(WBS 3.5.7)
+        if (!unpaid.isEmpty()) {
+            publish(transfer, SignalEvent.TOPIC, SignalEvent.ofRepayment(SignalEvent.Type.REPAID, transfer));
+        }
+    }
+
+    /** 돈이 빠지지 않았거나 보낸 사람에게 돌아간 것이 확실할 때만 부른다. 갚기의 회차는 그대로 두어 다시 갚을 수 있다. */
     private void fail(Transfer transfer, TransferFailureCode failureCode) {
         settle(transfer, TransferStatus.FAILED, failureCode, null);
-        publish(transfer, TransferResultEvent.failed(
-                transfer.getRequestNo(), transfer.getId(), transfer.getContractId(), failureCode));
+        if (transfer.getKind() == TransferKind.REPAY) {
+            publish(transfer, SignalEvent.TOPIC, SignalEvent.ofRepayment(
+                    failureCode == TransferFailureCode.DEPOSIT_REJECTED_RETURNED
+                            ? SignalEvent.Type.REPAY_RETURNED : SignalEvent.Type.REPAY_FAILED, transfer));
+        } else {
+            publish(transfer, TransferResultEvent.TOPIC, TransferResultEvent.failed(
+                    transfer.getRequestNo(), transfer.getId(), transfer.getContractId(), failureCode));
+        }
     }
 
     private void settle(Transfer transfer, TransferStatus to, TransferFailureCode failureCode, Instant completedAt) {
@@ -220,8 +258,8 @@ public class TransferResultService {
                 transfer.getId(), transfer.getContractId(), transfer.getStatus(), to);
     }
 
-    private void publish(Transfer transfer, TransferResultEvent event) {
-        eventPublisher.publish(TransferResultEvent.TOPIC, String.valueOf(transfer.getContractId()), event);
+    private void publish(Transfer transfer, String topic, Object event) {
+        eventPublisher.publish(topic, String.valueOf(transfer.getContractId()), event);
     }
 
     private static TransferStepStatus stepStatus(TransferOutcome outcome) {

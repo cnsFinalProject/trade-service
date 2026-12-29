@@ -43,7 +43,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class InstallmentQueryService {
 
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
-    private static final List<InstallmentStatus> REMAINING = List.of(InstallmentStatus.SCHEDULED, InstallmentStatus.OVERDUE);
+    /** 안 갚은 회차의 상태 */
+    static final List<InstallmentStatus> REMAINING = List.of(InstallmentStatus.SCHEDULED, InstallmentStatus.OVERDUE);
 
     private final InstallmentRepository installmentRepository;
     private final TransferRepository transferRepository;
