@@ -223,7 +223,7 @@ public class TransferResultService {
         publish(transfer, RepaymentRecordedEvent.TOPIC, RepaymentRecordedEvent.of(transfer,
                 installmentRepository.findById(installmentId).orElseThrow(), unpaid, depositedAt,
                 withdraw.getBankTranId(), deposit.getBankTranId()));
-        // 마지막 회차면 REPAID 대신 완납(EVT-09 · FULLY_PAID)을 여기서 보낸다(WBS 3.5.7)
+        // 마지막 회차면 REPAID를 보내지 않는다. 완납(EVT-09 · FULLY_PAID)은 WBS 3.5.7에서 여기에 넣는다
         if (!unpaid.isEmpty()) {
             publish(transfer, SignalEvent.TOPIC, SignalEvent.ofRepayment(SignalEvent.Type.REPAID, transfer));
         }

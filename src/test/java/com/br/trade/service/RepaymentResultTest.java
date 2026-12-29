@@ -213,7 +213,16 @@ class RepaymentResultTest {
         assertThat(installments()).containsExactly("10 1 OVERDUE 0+0", "10 2 SCHEDULED 0+0");
         assertThat(events()).hasSize(1);
         assertSignal(events().getFirst(), "REPAY_RETURNED", "2", returned.getTransferId());
-        assertThat(repay(installmentId).getId()).isNotNull();
+
+        TransferStep again = depositStep(installmentId);
+        resultService.record(again, succeeded(DEPOSITED_AT));
+
+        assertThat(again.getTransferId()).isNotEqualTo(returned.getTransferId());
+        assertThat(transfer(again)).startsWith("SUCCEEDED null");
+        assertThat(installments()).containsExactly("10 1 PAID 1000+0", "10 2 SCHEDULED 0+0");
+        assertThat(events()).extracting(Event::topicAndKey)
+                .containsExactly("signal 10", "repayment-recorded 10", "signal 10");
+        assertSignal(events().getLast(), "REPAID", "2, 1", again.getTransferId());
     }
 
     @ParameterizedTest
@@ -448,8 +457,13 @@ class RepaymentResultTest {
     private Answer<TransferAnswer> bank(String type, TransferAnswer... answers) {
         List<TransferAnswer> left = new ArrayList<>(Arrays.asList(answers));
         return call -> {
-            sent.add(type + (call.getArgument(3).equals(BORROWER_FINTECH) ? " 빌린 사람 " : " 빌려준 사람 ")
-                    + call.getArgument(call.getArguments().length - 1));
+            // 여기서 던지면 TransferSendService가 삼키므로, 다른 계좌는 이름을 다르게 적어 sent 비교에서 걸리게 한다
+            String owner = switch (call.getArgument(3, String.class)) {
+                case BORROWER_FINTECH -> "빌린 사람";
+                case LENDER_FINTECH -> "빌려준 사람";
+                default -> "모르는 계좌";
+            };
+            sent.add(type + " " + owner + " " + call.getArgument(call.getArguments().length - 1));
             return left.size() > 1 ? left.removeFirst() : left.getFirst();
         };
     }
