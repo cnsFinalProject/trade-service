@@ -97,6 +97,17 @@ public interface InstallmentRepository extends JpaRepository<Installment, Long> 
             """)
     List<Installment> findOverdueCandidates(LocalDate today);
 
+    /** P4: 계약의 안 갚은 회차(SCHEDULED, OVERDUE)를 모두 변경 전 회차로 닫는다. 갚은 회차는 그대로다. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("""
+            update Installment i
+               set i.status = com.br.trade.entity.InstallmentStatus.SUPERSEDED, i.updatedBy = :actor
+             where i.contractId = :contractId
+               and i.status in (com.br.trade.entity.InstallmentStatus.SCHEDULED,
+                                com.br.trade.entity.InstallmentStatus.OVERDUE)
+            """)
+    int supersedeUnpaid(long contractId, String actor);
+
     /** P4: 갚을 예정(SCHEDULED)인 회차만 연체로 바꾼다. 그 사이 갚은 회차는 0줄이고 그대로다. */
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
