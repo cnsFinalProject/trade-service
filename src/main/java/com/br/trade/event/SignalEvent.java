@@ -1,5 +1,6 @@
 package com.br.trade.event;
 
+import com.br.trade.dto.installment.SignalTarget;
 import com.br.trade.entity.Transfer;
 import java.time.LocalDate;
 import java.util.List;
@@ -9,7 +10,7 @@ import java.util.List;
  *
  * @param version       계약 버전. trade는 모르므로 늘 null
  * @param targetUserIds 받을 사람. 여기 적은 사람에게만 간다
- * @param lenderUserId  빌려준 사람. borrowerUserId와 함께 FULLY_PAID에만 싣는다. notification이 이 값으로 탭과 문구를 가른다
+ * @param lenderUserId  빌려준 사람. borrowerUserId와 함께 FULLY_PAID · OVERDUE에만 싣는다. notification이 이 값으로 탭과 문구를 가른다
  * @param senderUserId  돈을 보낸 사람. 갚기면 빌린 사람이고, notification이 이 값으로 받는 사람의 역할을 가른다
  */
 public record SignalEvent(
@@ -39,7 +40,11 @@ public record SignalEvent(
         /** 입금이 거절돼 돌려줌. 빌린 사람에게만 간다 */
         REPAY_RETURNED,
         /** 마지막 회차까지 다 갚음. 두 사람에게 간다 */
-        FULLY_PAID
+        FULLY_PAID,
+        /** 상환일이 지났는데 안 갚음. 회차마다 한 번, 두 사람에게 간다 */
+        OVERDUE,
+        /** 상환일이 7 · 5 · 3 · 1일 남음. 빌린 사람에게만 간다 */
+        DUE_ALERT
     }
 
     /** 갚기의 결과. 보낸 사람이 빌린 사람이다. */
@@ -56,5 +61,17 @@ public record SignalEvent(
         long lenderId = lastRepayment.getReceiverId();
         return new SignalEvent(Type.FULLY_PAID, lastRepayment.getContractId(), null, List.of(borrowerId, lenderId),
                 lenderId, borrowerId, null, null, null, null, null, null, null, null);
+    }
+
+    public static SignalEvent overdue(SignalTarget target) {
+        return new SignalEvent(Type.OVERDUE, target.contractId(), null,
+                List.of(target.borrowerId(), target.lenderId()), target.lenderId(), target.borrowerId(),
+                null, null, null, null, target.installmentId(), null, null, null);
+    }
+
+    public static SignalEvent dueAlert(SignalTarget target) {
+        return new SignalEvent(Type.DUE_ALERT, target.contractId(), null, List.of(target.borrowerId()),
+                null, null, null, null, null, null,
+                target.installmentId(), target.label(), target.dueDate(), target.amount());
     }
 }
