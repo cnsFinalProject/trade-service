@@ -48,7 +48,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mariadb.MariaDBContainer;
 import org.testcontainers.utility.DockerImageName;
 
-/** INT-TR-05 · 06을 주소부터 DB까지 확인한다. */
+/** INT-TR-05 · 06 · 10을 주소부터 DB까지 확인한다. */
 @SpringBootTest(properties = "SERVICE_TOKEN=test-service-token")
 @AutoConfigureMockMvc
 @Testcontainers
@@ -158,6 +158,47 @@ class AdminInternalControllerTest {
     void 거래_조회도_서비스_토큰이_없으면_401이다() throws Exception {
         mockMvc.perform(get("/internal/admin/transfers").param("requestNo", "T-NONE"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    // INT-TR-10
+
+    @Test
+    void 회차_조회의_응답_칸이_명세와_똑같고_없는_값은_null이다() throws Exception {
+        long lent = data.disburse(10, 1, 2);
+        long paid = data.installment(10, 1, 1, "1", "2027-01-31", 1000, "PAID");
+        long repaid = data.repay(10, paid, 2, 1, 1000);
+        data.installment(10, 1, 2, "2", "2027-02-28", 2000, "SUPERSEDED");
+        data.installment(10, 2, 1, "2-1", "2027-03-31", 2000, "SCHEDULED");
+
+        installments("10").andExpect(status().isOk()).andExpect(content().json("""
+                {"principal": 100000, "paid": 1000, "remaining": 2000, "disbursedAt": "2026-12-01T03:00:01Z",
+                 "disburseRequestNo": "%s", "installments": [
+                  {"label": "1", "dueDate": "2027-01-31", "amount": 1000, "paidAt": "2026-12-01T03:00:01Z",
+                   "status": "PAID", "requestNo": "%s"},
+                  {"label": "2-1", "dueDate": "2027-03-31", "amount": 2000, "paidAt": null,
+                   "status": "SCHEDULED", "requestNo": null}]}
+                """.formatted(requestNo(lent), requestNo(repaid)), JsonCompareMode.STRICT));
+    }
+
+    @Test
+    void 대여_송금_전이거나_없는_계약이면_200에_금액이_null이고_빈_목록이다() throws Exception {
+        long held = data.disburse(10, 1, 2, TransferStatus.RETURN_HELD);
+        String expected = """
+                {"principal": null, "paid": null, "remaining": null, "disbursedAt": null,
+                 "disburseRequestNo": %s, "installments": []}
+                """;
+
+        installments("10").andExpect(status().isOk()).andExpect(content().json(
+                expected.formatted("\"" + requestNo(held) + "\""), JsonCompareMode.STRICT));
+        installments("999999").andExpect(status().isOk())
+                .andExpect(content().json(expected.formatted("null"), JsonCompareMode.STRICT));
+    }
+
+    @Test
+    void 회차_조회는_계약_번호가_숫자가_아니면_400이고_서비스_토큰이_없으면_401이다() throws Exception {
+        installments("abc").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        mockMvc.perform(get("/internal/admin/contracts/10/installments")).andExpect(status().isUnauthorized());
     }
 
     // INT-TR-06
@@ -294,6 +335,13 @@ class AdminInternalControllerTest {
             request.param("requestNo", requestNo);
         }
         ResultActions result = mockMvc.perform(request);
+        assertThat(body(result)).doesNotContain(HomeTestData.NAME, HomeTestData.FINTECH);
+        return result;
+    }
+
+    private ResultActions installments(String contractId) throws Exception {
+        ResultActions result = mockMvc.perform(get("/internal/admin/contracts/" + contractId + "/installments")
+                .header("X-Service-Token", "test-service-token"));
         assertThat(body(result)).doesNotContain(HomeTestData.NAME, HomeTestData.FINTECH);
         return result;
     }
