@@ -6,7 +6,6 @@ import com.br.common.event.EventPublisher;
 import com.br.common.event.ProcessedEvents;
 import com.br.common.persistence.Auditor;
 import com.br.common.persistence.ConditionalUpdate;
-import com.br.trade.dto.transfer.ScheduleItem;
 import com.br.trade.dto.transfer.TransferDisburseRequest;
 import com.br.trade.dto.transfer.TransferRepayRequest;
 import com.br.trade.entity.Installment;
@@ -25,12 +24,8 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -44,9 +39,6 @@ import tools.jackson.databind.json.JsonMapper;
 @RequiredArgsConstructor
 public class TransferService {
 
-    /** tb_rpmt_inst_d.inst_indct_nm의 CHECK(ck_rpmt_inst_indct)와 같은 모양이다. */
-    private static final Pattern LABEL = Pattern.compile("[1-9][0-9]*(-[1-9][0-9]*)*");
-    private static final int LABEL_MAX_LENGTH = 20;
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
     private final InstallmentRepository installmentRepository;
@@ -91,7 +83,7 @@ public class TransferService {
             return Optional.empty();
         }
 
-        String scheduleError = findScheduleError(request.schedule(), request.amount());
+        String scheduleError = ScheduleValidator.findError(request.schedule(), request.amount());
         if (scheduleError != null) {
             log.error("대여 송금 일정이 잘못돼 송금을 만들지 않음 contractId={} 이유={}", request.contractId(), scheduleError);
             publishFailed(request, null, null);
@@ -202,42 +194,6 @@ public class TransferService {
     private void publishFailed(TransferDisburseRequest request, Long transferId, TransferFailureCode failureCode) {
         eventPublisher.publish(TransferResultEvent.TOPIC, String.valueOf(request.contractId()),
                 TransferResultEvent.failed(request.requestNo(), transferId, request.contractId(), failureCode));
-    }
-
-    /**
-     * 일정이 잘못된 이유. 올바르면 null이다. 입금이 끝난 뒤 회차를 저장하다 실패하지 않게 회차 표에 걸릴 값을 여기서 모두 막는다.
-     * 지난 날짜인지는 보지 않는다.
-     */
-    private static String findScheduleError(List<ScheduleItem> schedule, long amount) {
-        if (schedule == null || schedule.isEmpty()) {
-            return "일정이 없음";
-        }
-        Set<String> labels = new HashSet<>();
-        LocalDate previous = null;
-        long sum = 0;
-        for (ScheduleItem item : schedule) {
-            if (item == null) {
-                return "빈 줄";
-            }
-            String label = item.label();
-            if (label == null || label.length() > LABEL_MAX_LENGTH || !LABEL.matcher(label).matches()
-                    || !labels.add(label)) {
-                return "label";
-            }
-            LocalDate dueDate = item.dueDate();
-            // DATE 칸은 1000 ~ 9999년만 받는다
-            if (dueDate == null || dueDate.getYear() < 1000 || dueDate.getYear() > 9999
-                    || (previous != null && !dueDate.isAfter(previous))) {
-                return "dueDate";
-            }
-            // 남은 금액과 비교해 합이 long을 넘지 않는다
-            if (item.amount() == null || item.amount() < 1 || item.amount() > amount - sum) {
-                return "amount";
-            }
-            previous = dueDate;
-            sum += item.amount();
-        }
-        return sum == amount ? null : "금액 합계";
     }
 
     /** 멱등 키로 찾은 송금이라 보내는 사람은 이미 같다. 나머지 접수 값을 모두 비교한다. */
