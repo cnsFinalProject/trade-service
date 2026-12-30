@@ -6,6 +6,7 @@ import org.springframework.http.HttpStatus;
 /** trade 전용 오류 코드. 이름과 HTTP 상태는 API 명세 오류 코드 탭을 따른다. */
 public enum TradeErrorCode implements ErrorCode {
 
+    TRANSFER_NOT_FOUND(HttpStatus.NOT_FOUND, "송금 기록을 찾을 수 없어요."),
     ROLE_NOT_ALLOWED(HttpStatus.FORBIDDEN, "빌린 사람만 갚을 수 있어요."),
     PIN_APPROVAL_INVALID(HttpStatus.FORBIDDEN, "PIN 확인이 만료됐거나 맞지 않아요. PIN을 다시 입력해 주세요."),
     /** details.transferId에 진행 중인 갚기를 함께 준다. */
