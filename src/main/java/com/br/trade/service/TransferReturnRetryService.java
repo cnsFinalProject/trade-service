@@ -2,8 +2,6 @@ package com.br.trade.service;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
-import com.br.trade.client.UserClient;
-import com.br.trade.dto.user.TransferAccountResponse;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferStatus;
 import com.br.trade.entity.TransferStep;
@@ -13,7 +11,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Service;
-import org.springframework.util.StringUtils;
 
 /**
  * INT-TR-08 / F-TR-22 반환 보류 송금의 재반환.
@@ -25,10 +22,8 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class TransferReturnRetryService {
 
-    private static final int FINTECH_USE_NUM_LENGTH = 24;
-
     private final TransferRepository transferRepository;
-    private final UserClient userClient;
+    private final PrimaryAccountService primaryAccountService;
     private final TransferResultService transferResultService;
     private final TransferSendService transferSendService;
     /** 스프링 부트의 기본 실행기. TaskExecutor 빈이 여럿이라 이름으로 고른다. */
@@ -42,7 +37,9 @@ public class TransferReturnRetryService {
             throw new BusinessException(CommonErrorCode.INVALID_STATE, Map.of("status", transfer.getStatus().name()));
         }
 
-        String fintechUseNum = getPrimaryAccount(transfer, operatorId);
+        String fintechUseNum = primaryAccountService.get(transfer.getSenderId(),
+                reason -> log.warn("보낸 사람의 주계좌를 받지 못해 재반환하지 않음 transferId={} operatorId={} {}",
+                        transferId, operatorId, reason)).fintechUseNum();
         TransferStep step = transferResultService.acceptReturnRetry(transferId, fintechUseNum);
         log.info("재반환 접수 transferId={} stepId={} seq={} operatorId={}",
                 transferId, step.getId(), step.getSeq(), operatorId);
@@ -53,29 +50,5 @@ public class TransferReturnRetryService {
             log.error("재반환을 접수했지만 은행에 보내는 일을 맡기지 못함 transferId={} stepId={} {}",
                     transferId, step.getId(), e.getClass().getSimpleName());
         }
-    }
-
-    /**
-     * 보낸 사람의 지금 주계좌. 받지 못하면 이유와 상관없이 503이다.
-     * user의 오류를 그대로 내보내면 admin이 409는 「이미 처리됨」, 403은 「운영자 권한 없음」으로 잘못 읽는다.
-     */
-    private String getPrimaryAccount(Transfer transfer, long operatorId) {
-        String reason;
-        try {
-            TransferAccountResponse account = userClient.getTransferAccount(transfer.getSenderId());
-            String fintechUseNum = account == null ? null : account.fintechUseNum();
-            if (StringUtils.hasText(fintechUseNum) && fintechUseNum.length() == FINTECH_USE_NUM_LENGTH) {
-                return fintechUseNum;
-            }
-            reason = "핀테크이용번호가 없거나 24자가 아님";
-        } catch (BusinessException e) {
-            reason = e.getErrorCode().name();
-        } catch (RuntimeException e) {
-            // 예외 문장에 응답 내용이 들어갈 수 있어 종류만 남긴다
-            reason = e.getClass().getSimpleName();
-        }
-        log.warn("보낸 사람의 주계좌를 받지 못해 재반환하지 않음 transferId={} operatorId={} {}",
-                transfer.getId(), operatorId, reason);
-        throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
     }
 }

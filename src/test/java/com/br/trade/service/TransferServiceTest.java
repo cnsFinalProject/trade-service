@@ -4,12 +4,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
 
+import com.br.common.error.BusinessException;
+import com.br.common.error.CommonErrorCode;
+import com.br.common.error.ErrorCode;
 import com.br.common.event.EventPublisher;
 import com.br.common.event.ProcessedEvents;
 import com.br.trade.config.OpenBankingProperties;
 import com.br.trade.dto.transfer.ScheduleItem;
-import com.br.trade.dto.transfer.TransferDisburseRequest;
 import com.br.trade.dto.transfer.TransferDisburseRequest.Party;
+import com.br.trade.dto.transfer.TransferDisburseRequest;
+import com.br.trade.dto.transfer.TransferRepayRequest;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferFailureCode;
 import com.br.trade.entity.TransferStatus;
@@ -18,23 +22,28 @@ import com.br.trade.entity.TransferStepStatus;
 import com.br.trade.entity.TransferStepType;
 import com.br.trade.repository.TransferRepository;
 import com.br.trade.repository.TransferStepRepository;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -81,6 +90,8 @@ class TransferServiceTest {
     private static final String OTHER_NAME = "가짜다름";
     private static final String OTHER_FINTECH = "120202699999999999999903";
     private static final LocalDate DUE_DATE = LocalDate.of(2027, 1, 31);
+    /** 상환일의 한국 시각 0시 */
+    private static final Instant ON_DUE_DATE = Instant.parse("2027-01-30T15:00:00Z");
     private static final List<ScheduleItem> SCHEDULE = List.of(item("1", DUE_DATE, 1000L));
     private static final String SCHEDULE_JSON = "[{\"label\":\"1\",\"dueDate\":\"2027-01-31\",\"amount\":1000}]";
 
@@ -105,6 +116,7 @@ class TransferServiceTest {
     void setUp() {
         stepRepository.deleteAllInBatch();
         transferRepository.deleteAllInBatch();
+        jdbcClient.sql("DELETE FROM tb_rpmt_inst_d").update();
         jdbcClient.sql("DELETE FROM tb_otbx_evt_t").update();
     }
 
@@ -409,6 +421,151 @@ class TransferServiceTest {
         assertThat(request("T-1", KEY_1, 10, 1000).toString())
                 .contains("T-1", "userId=1", "userId=2")
                 .doesNotContain(SENDER_NAME, RECEIVER_NAME, SENDER_FINTECH, RECEIVER_FINTECH);
+    }
+
+    // 갚기
+
+    @Test
+    void 갚기를_접수하면_회차의_값으로_송금과_출금_단계가_저장된다() {
+        long installmentId = installment(10, 1, "SCHEDULED");
+
+        TransferStep step = transferService.acceptRepayment(repay(KEY_1, installmentId, 1000), ON_DUE_DATE);
+
+        String serial = step.getBankTranId().substring(11);
+        assertThat(jdbcClient.sql("SELECT * FROM tb_rmt_t").query().singleRow())
+                .containsAllEntriesOf(Map.ofEntries(
+                        Map.entry("sn", step.getTransferId()), Map.entry("dmnd_no", "R-20270131-" + serial),
+                        Map.entry("idem_key", KEY_1), Map.entry("ctrt_sn", 10L), Map.entry("doc_no", "L-10-2"),
+                        Map.entry("prps_cd", "REPAY"), Map.entry("inst_sn", installmentId),
+                        Map.entry("sndr_mbr_sn", 2L), Map.entry("addrse_mbr_sn", 1L),
+                        Map.entry("sndr_nm", RECEIVER_NAME), Map.entry("addrse_nm", SENDER_NAME),
+                        Map.entry("tkmny_fntc_utztn_no", RECEIVER_FINTECH),
+                        Map.entry("dpst_fntc_utztn_no", SENDER_FINTECH), Map.entry("amt", 1000L),
+                        Map.entry("stts_cd", "REQUESTED")))
+                .containsEntry("schdl_cn", null).containsEntry("fail_cd", null).containsEntry("cmptn_dt", null);
+        assertThat(jdbcClient.sql("SELECT * FROM tb_rmt_stp_d").query().singleRow())
+                .containsAllEntriesOf(Map.of("sn", step.getId(), "rmt_sn", step.getTransferId(),
+                        "stp_type_cd", "WITHDRAW", "bank_dlng_id", step.getBankTranId(),
+                        "fntc_utztn_no", RECEIVER_FINTECH, "amt", 1000L, "stts_cd", "REQUESTED"));
+        // 결과조회에 그대로 넘기는 값이라 돌려준 값과 저장된 값이 같아야 한다
+        assertThat(step.getRequestedAt()).isEqualTo(ON_DUE_DATE)
+                .isEqualTo(stepRepository.findById(step.getId()).orElseThrow().getRequestedAt())
+                .isEqualTo(onlyTransfer().getRequestedAt());
+        assertThat(events()).isEmpty();
+    }
+
+    @Test
+    void 상환일은_한국_자정에_바뀐다() {
+        long installmentId = installment(10, 1, "SCHEDULED");
+        TransferRepayRequest request = repay(KEY_1, installmentId, 1000);
+
+        assertRejected(request, ON_DUE_DATE.minusMillis(1), TradeErrorCode.INSTALLMENT_NOT_DUE,
+                Map.of("dueDate", "2027-01-31"));
+
+        assertThat(transferService.acceptRepayment(request, ON_DUE_DATE)).isNotNull();
+        assertThat(onlyTransfer().getRequestNo()).startsWith("R-20270131-");
+    }
+
+    @ParameterizedTest(name = "{0} {1}원 {2}")
+    @CsvSource({
+            "PAID, 1000, 2027-01-31T00:00:00Z, INSTALLMENT_NOT_PAYABLE",
+            "SUPERSEDED, 1000, 2027-01-31T00:00:00Z, INSTALLMENT_NOT_PAYABLE",
+            "PAID, 999, 2027-01-31T00:00:00Z, INSTALLMENT_NOT_PAYABLE",
+            "OVERDUE, 1001, 2027-02-01T00:00:00Z, INVALID_STATE",
+            "SCHEDULED, 999, 2027-01-01T00:00:00Z, INVALID_STATE"})
+    void 갚을_수_없는_회차는_앞의_이유로_거절하고_저장하지_않는다(String status, long amount, Instant now, String code) {
+        TransferRepayRequest request = repay(KEY_1, installment(10, 1, status), amount);
+
+        assertRejected(request, now,
+                code.equals("INVALID_STATE") ? CommonErrorCode.INVALID_STATE : TradeErrorCode.valueOf(code),
+                code.equals("INVALID_STATE") ? Map.of("status", status) : Map.of());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TransferStatus.class, names = {"REQUESTED", "UNKNOWN", "RETURN_HELD"})
+    void 같은_계약에_결과를_모르는_갚기가_있으면_상환일을_본_다음_거절한다(TransferStatus before) {
+        long pending = installment(10, 1, "SCHEDULED");
+        TransferRepayRequest request = repay(KEY_2, installment(10, 2, "SCHEDULED"), 1000);
+        transferService.acceptRepayment(repay(KEY_1, pending, 1000), ON_DUE_DATE);
+        moveOnlyTransferTo(before);
+        long transferId = onlyTransfer().getId();
+
+        assertThatThrownBy(() -> transferService.acceptRepayment(request, ON_DUE_DATE.minusMillis(1)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(TradeErrorCode.INSTALLMENT_NOT_DUE));
+        assertThatThrownBy(() -> transferService.acceptRepayment(request, ON_DUE_DATE))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(TradeErrorCode.REPAYMENT_IN_PROGRESS);
+                    assertThat(e.getDetails()).isEqualTo(Map.of("transferId", transferId));
+                });
+        assertOneEach();
+    }
+
+    @Test
+    void 잠금을_기다리는_동안_앞_요청이_커밋한_갚기가_보인다() throws Exception {
+        long first = installment(10, 1, "SCHEDULED");
+        long second = installment(10, 2, "SCHEDULED");
+        CountDownLatch saved = new CountDownLatch(1);
+        try (ExecutorService caller = Executors.newSingleThreadExecutor()) {
+            Future<TransferStep> waiting = transactionTemplate.execute(tx -> {
+                transferService.acceptRepayment(repay(KEY_1, first, 1000), ON_DUE_DATE);
+                Future<TransferStep> call = caller.submit(() -> {
+                    saved.countDown();
+                    return transferService.acceptRepayment(repay(KEY_2, second, 1000), ON_DUE_DATE);
+                });
+                // 커밋하기 전에는 회차 잠금을 기다리느라 끝나지 않는다
+                assertThatThrownBy(() -> {
+                    saved.await();
+                    call.get(1, TimeUnit.SECONDS);
+                }).isInstanceOf(TimeoutException.class);
+                return call;
+            });
+
+            assertThatThrownBy(() -> waiting.get(30, TimeUnit.SECONDS)).cause()
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            e -> assertThat(e.getErrorCode()).isEqualTo(TradeErrorCode.REPAYMENT_IN_PROGRESS));
+        }
+        assertOneEach();
+    }
+
+    @Test
+    void 다른_계약에_같은_키로_접수하면_유일_제약에_걸리고_첫_송금만_남는다() {
+        transferService.acceptRepayment(repay(KEY_1, installment(10, 1, "SCHEDULED"), 1000), ON_DUE_DATE);
+        TransferRepayRequest other = new TransferRepayRequest(KEY_1, 11, installment(11, 1, "SCHEDULED"), 1000,
+                new Party(2, RECEIVER_FINTECH, RECEIVER_NAME), new Party(1, SENDER_FINTECH, SENDER_NAME));
+
+        assertThatThrownBy(() -> transferService.acceptRepayment(other, ON_DUE_DATE))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        assertOneEach();
+    }
+
+    private void assertRejected(TransferRepayRequest request, Instant now, ErrorCode code, Map<String, Object> details) {
+        assertThatThrownBy(() -> transferService.acceptRepayment(request, now))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(code);
+                    assertThat(e.getDetails()).isEqualTo(details);
+                });
+        assertThat(transferRepository.count()).isZero();
+        assertThat(stepRepository.count()).isZero();
+    }
+
+    /** 2번(빌린 사람)이 1번(빌려준 사람)에게 갚는다. */
+    private static TransferRepayRequest repay(String idemKey, long installmentId, long amount) {
+        return new TransferRepayRequest(idemKey, 10, installmentId, amount,
+                new Party(2, RECEIVER_FINTECH, RECEIVER_NAME), new Party(1, SENDER_FINTECH, SENDER_NAME));
+    }
+
+    /** 상환일이 2027-01-31이고 원금 900 + 이자 100인 회차. */
+    private long installment(long contractId, int no, String status) {
+        int paid = status.equals("PAID") ? 1 : 0;
+        jdbcClient.sql("""
+                INSERT INTO tb_rpmt_inst_d (ctrt_sn, ctrt_ver_no, doc_no, inst_no, inst_indct_nm, dudt_ymd,
+                                            prn_clm_amt, int_clm_amt, pay_prn_amt, pay_int_amt, stts_cd)
+                VALUES (?, 2, ?, ?, ?, ?, 900, 100, ?, ?, ?)""")
+                .params(contractId, "L-" + contractId + "-2", no, String.valueOf(no), DUE_DATE,
+                        paid * 900, paid * 100, status).update();
+        return jdbcClient.sql("SELECT MAX(sn) FROM tb_rpmt_inst_d").query(Long.class).single();
     }
 
     private static TransferDisburseRequest sameKey(String contractNo, Party sender, Party receiver,

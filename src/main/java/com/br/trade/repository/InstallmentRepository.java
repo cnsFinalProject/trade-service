@@ -3,11 +3,13 @@ package com.br.trade.repository;
 import com.br.trade.dto.installment.RepaymentCheckEvent;
 import com.br.trade.entity.Installment;
 import com.br.trade.entity.InstallmentStatus;
+import jakarta.persistence.LockModeType;
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
@@ -18,6 +20,11 @@ public interface InstallmentRepository extends JpaRepository<Installment, Long> 
 
     /** 계약의 모든 회차(대체된 것 포함). 회차 번호는 버전 안의 순서라 일정을 바꾼 계약은 상환일을 먼저 본다. */
     List<Installment> findByContractIdOrderByDueDateAscContractVersionAscInstallmentNoAsc(Long contractId);
+
+    /** 계약의 회차를 모두 잠그고 읽는다. 같은 계약의 갚기 접수가 겹치지 않게 트랜잭션의 첫 SQL로 부른다. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select i from Installment i where i.contractId = :contractId order by i.id")
+    List<Installment> findByContractIdForUpdate(long contractId);
 
     @Query("select i.status from Installment i where i.id = :id")
     Optional<InstallmentStatus> findStatus(long id);

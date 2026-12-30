@@ -284,7 +284,8 @@ class TransferFaultServiceTest {
         when(userClient.getTransferAccount(SENDER))
                 .thenReturn(new TransferAccountResponse(SENDER_FINTECH, "901", SENDER_NAME));
 
-        new TransferReturnRetryService(transferRepository, userClient, resultService, sendService, new SyncTaskExecutor())
+        new TransferReturnRetryService(transferRepository, new PrimaryAccountService(userClient), resultService,
+                sendService, new SyncTaskExecutor())
                 .retry(lastTransferId(), 9);
         assertSent("RETURN null");
 

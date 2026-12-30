@@ -1,22 +1,34 @@
 package com.br.trade.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.br.common.error.BusinessException;
 import com.br.common.event.OutboxRelay;
+import com.br.trade.dto.installment.InstallmentRepayRequest;
+import com.br.trade.dto.installment.RepaymentResponse;
+import com.br.trade.dto.transfer.TransferStatusResponse;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferKind;
 import com.br.trade.entity.TransferStatus;
 import com.br.trade.repository.InstallmentRepository;
 import com.br.trade.repository.TransferRepository;
+import com.br.trade.service.RepaymentService;
+import com.br.trade.service.TradeErrorCode;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -32,6 +44,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -45,7 +58,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mariadb.MariaDBContainer;
 import org.testcontainers.utility.DockerImageName;
 
-/** API-TR-03을 주소부터 DB · contract 호출까지 확인한다. 값의 규칙은 InstallmentQueryServiceTest가 본다. */
+/** API-TR-03 · 04를 확인한다. API-TR-03은 주소부터 DB · contract 호출까지 본다. 값의 규칙은 InstallmentQueryServiceTest가 본다. */
 @SpringBootTest(properties = {"SERVICE_TOKEN=test-service-token", "spring.jpa.hibernate.ddl-auto=validate"})
 @AutoConfigureMockMvc
 @Testcontainers
@@ -57,6 +70,7 @@ class InstallmentControllerTest {
     private static final long STRANGER = 3L;
     private static final String LENDER_FINTECH = "120202699999999999999901";
     private static final String BORROWER_FINTECH = "120202699999999999999902";
+    private static final String IDEM_KEY = "00000000-0000-0000-0000-00000000000a";
     private static final String EMPTY = """
             {"principal": 0, "paid": 0, "remaining": 0, "installments": [], "pendingRepayment": null, "disbursedAt": null}
             """;
@@ -84,6 +98,8 @@ class InstallmentControllerTest {
     /** 가짜 이벤트가 로컬 Compose의 Kafka로 나가지 않게 막는다. */
     @MockitoBean
     OutboxRelay outboxRelay;
+    @MockitoBean
+    RepaymentService repaymentService;
 
     @DynamicPropertySource
     static void contractBaseUrl(DynamicPropertyRegistry registry) {
@@ -221,6 +237,76 @@ class InstallmentControllerTest {
         call(contractId, LENDER, query).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
         assertThat(contractCalls).hasValue(0);
+    }
+
+    // API-TR-04. 검사 순서와 저장은 RepaymentServiceTest가 본다
+
+    @Test
+    void 상환_요청은_202와_칸_2개를_준다() throws Exception {
+        when(repaymentService.repay(BORROWER, 31L, IDEM_KEY, new InstallmentRepayRequest("fake-token", 1000L)))
+                .thenReturn(new RepaymentResponse(7L, TransferStatusResponse.Status.REQUESTED));
+
+        repay("31", IDEM_KEY, "{\"approvalToken\":\"fake-token\",\"amount\":1000}").andExpect(status().isAccepted())
+                .andExpect(content().json("{\"transferId\":7,\"status\":\"REQUESTED\"}", JsonCompareMode.STRICT));
+    }
+
+    @Test
+    void 거절은_명세의_오류_모양으로_준다() throws Exception {
+        when(repaymentService.repay(anyLong(), anyLong(), any(), any())).thenThrow(
+                new BusinessException(TradeErrorCode.REPAYMENT_IN_PROGRESS, Map.of("transferId", 7L)));
+
+        repay("31", IDEM_KEY, "{\"approvalToken\":\"fake-token\",\"amount\":1000}").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("REPAYMENT_IN_PROGRESS"))
+                .andExpect(jsonPath("$.message").value("앞서 보낸 갚기의 결과를 확인하고 있어요."))
+                .andExpect(jsonPath("$.details.transferId").value(7));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "1-1-1-1-1", "00000000-0000-0000-0000-00000000000", "00000000000000000000000000000000",
+            "00000000-0000-0000-0000-00000000000g"})
+    void 멱등_키가_UUID가_아니면_400이다(String idemKey) throws Exception {
+        assertInvalid(repay("31", idemKey, "{\"approvalToken\":\"fake-token\",\"amount\":1000}"));
+    }
+
+    @Test
+    void 멱등_키나_회원_번호가_없으면_거절한다() throws Exception {
+        String body = "{\"approvalToken\":\"fake-token\",\"amount\":1000}";
+        assertInvalid(mockMvc.perform(post("/api/v1/installments/31/repay").header("X-User-Id", BORROWER)
+                .header("X-User-Role", "USER").contentType(MediaType.APPLICATION_JSON).content(body)));
+        mockMvc.perform(post("/api/v1/installments/31/repay").header("Idempotency-Key", IDEM_KEY)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isUnauthorized());
+        verifyNoInteractions(repaymentService);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "approvalToken | {\"amount\":1000}", "approvalToken | {\"approvalToken\":\" \",\"amount\":1000}",
+            "amount | {\"approvalToken\":\"fake-token\"}", "amount | {\"approvalToken\":\"fake-token\",\"amount\":0}",
+            "amount | {\"approvalToken\":\"fake-token\",\"amount\":-1}"})
+    void 본문의_값이_빠지거나_틀리면_400과_그_칸을_준다(String field, String body) throws Exception {
+        assertInvalid(repay("31", IDEM_KEY, body)).andExpect(jsonPath("$.fieldErrors.length()").value(1))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value(field));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "{\"approvalToken\":fake-token,\"amount\":1000}", "{\"approvalToken\":\"fake-token\",\"amount\":",
+            "{\"approvalToken\":\"fake-token\",\"amount\":\"fake-token\"}"})
+    void 본문이_깨졌으면_400이고_로그에_토큰이_없다(String body, CapturedOutput output) throws Exception {
+        assertInvalid(repay("31", IDEM_KEY, body)).andExpect(jsonPath("$.fieldErrors").isEmpty())
+                .andExpect(jsonPath("$.details").isEmpty()).andExpect(jsonPath("$.traceId").isNotEmpty());
+
+        assertThat(output.getAll()).contains("VALIDATION_FAILED").doesNotContain("fake-token", "Unrecognized token");
+    }
+
+    private ResultActions assertInvalid(ResultActions result) throws Exception {
+        verifyNoInteractions(repaymentService);
+        return result.andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+    }
+
+    private ResultActions repay(String installmentId, String idemKey, String body) throws Exception {
+        return mockMvc.perform(post("/api/v1/installments/" + installmentId + "/repay")
+                .header("X-User-Id", BORROWER).header("X-User-Role", "USER").header("Idempotency-Key", idemKey)
+                .contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
     private ResultActions call(String contractId, long userId) throws Exception {
