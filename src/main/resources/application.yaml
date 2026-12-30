@@ -48,6 +48,11 @@ br:
     # 반환까지 거절된 송금은 운영자가 다시 반환한다(INT-TR-08).
     # 켤 때는 위 오픈뱅킹 주소 · 키가 있어야 한다
     disburse-listener-enabled: ${DISBURSE_LISTENER_ENABLED:false}
+  overdue:
+    # 연체 판정과 알림 신호(연체 · 상환일)를 하는 시각, cron(한국 시각). "-"이면 끈다.
+    # 알림 시각에 서버가 꺼져 있었으면 켜질 때 바로 한다. 그 판단도 notify-cron을 따른다
+    judge-cron: "0 5 0 * * *"
+    notify-cron: "0 0 9 * * *"
   # user 내부 API 주소. 이름과 기본값은 gateway와 같다
   user:
     base-url: ${USER_URL:http://user-service:8080}

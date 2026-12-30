@@ -32,7 +32,12 @@ public class HomeTestData {
 
     /** 회차 금액을 그대로 갚은 송금. 회차 상태는 바꾸지 않는다. */
     public void repay(long contractId, long installmentId, long borrowerId, long lenderId, long amount) {
-        transfer(contractId, "REPAY", installmentId, borrowerId, lenderId, amount, TransferStatus.SUCCEEDED);
+        repay(contractId, installmentId, borrowerId, lenderId, amount, TransferStatus.SUCCEEDED);
+    }
+
+    public void repay(long contractId, long installmentId, long borrowerId, long lenderId, long amount,
+                      TransferStatus status) {
+        transfer(contractId, "REPAY", installmentId, borrowerId, lenderId, amount, status);
     }
 
     private void transfer(long contractId, String kind, Long installmentId, long senderId, long receiverId,
