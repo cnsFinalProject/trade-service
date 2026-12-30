@@ -41,6 +41,9 @@ public interface TransferRepository extends JpaRepository<Transfer, Long> {
 
     List<Transfer> findByContractIdAndKindAndStatus(Long contractId, TransferKind kind, TransferStatus status);
 
+    boolean existsByInstallmentIdAndKindAndStatusIn(
+            Long installmentId, TransferKind kind, Collection<TransferStatus> statuses);
+
     /** 회원이 보냈거나 받은 성공한 대여 송금. 유일 제약(actvtn_dtbn_key)이 있어 계약마다 많아야 1건이다. */
     @Query("""
             select t from Transfer t

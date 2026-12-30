@@ -130,6 +130,30 @@ class OverdueJobTest {
     }
 
     @Test
+    void 고른_뒤에_반환이_보류되면_연체로_바꾸지_않는다() {
+        long id = installment(1, "2026-01-07", "SCHEDULED");
+        Installment picked = installmentRepository.findOverdueCandidates(LocalDate.parse("2026-01-08")).getFirst();
+        repay(id, TransferStatus.RETURN_HELD);
+
+        overdueService.judge(picked);
+
+        assertThat(status(id)).isEqualTo("SCHEDULED");
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TransferStatus.class, names = {"REQUESTED", "UNKNOWN", "RETURN_HELD"})
+    void 고른_뒤에_갚기가_들어오면_연체_신호를_보내지_않는다(TransferStatus late) {
+        long id = installment(1, "2026-01-07", "OVERDUE");
+        SignalTarget picked = installmentRepository.findOverdueSignalTargets().getFirst();
+        repay(id, late);
+
+        overdueService.signalOverdue(picked, Instant.parse("2026-01-08T00:00:00Z"));
+
+        assertThat(notifiedAt(id)).isNull();
+        assertThat(signals()).isEmpty();
+    }
+
+    @Test
     void 판정을_두_번_돌려도_수정자는_서비스고_상태는_그대로다() {
         long id = installment(1, "2026-01-07", "SCHEDULED");
 
