@@ -86,12 +86,13 @@ class HomeQueryRepositoryTest {
         long third = data.installment(10, 2, 2, "3", "2027-02-28", 1000, "SCHEDULED");
         long second = data.installment(10, 2, 1, "2", "2027-02-28", 1000, "OVERDUE");
         long first = data.installment(10, 1, 3, "1", "2027-02-28", 1000, "PAID");
+        long earliest = data.installment(10, 2, 3, "4", "2027-02-10", 1000, "SCHEDULED");
         data.installment(10, 1, 1, "2-1", "2027-01-31", 1000, "SUPERSEDED");
         data.installment(30, 1, 1, "1", "2027-01-31", 1000, "SCHEDULED");
 
         assertThat(installmentRepository
                 .findByContractIdInAndStatusNotOrderByContractIdAscDueDateAscContractVersionAscInstallmentNoAsc(
                         List.of(20L, 10L), InstallmentStatus.SUPERSEDED))
-                .extracting(Installment::getId).containsExactly(first, second, third, later);
+                .extracting(Installment::getId).containsExactly(earliest, first, second, third, later);
     }
 }
