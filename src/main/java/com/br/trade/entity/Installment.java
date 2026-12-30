@@ -16,7 +16,7 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
-/** tb_rpmt_inst_d · 상환 회차. 대여 송금의 입금이 끝나면 만든다. 갚음은 {@link com.br.trade.repository.InstallmentRepository#markPaid}로만, 연체는 markOverdue로만 바꾼다(P4). */
+/** tb_rpmt_inst_d · 상환 회차. 대여 송금의 입금이 끝나면 만든다. 갚음은 {@link com.br.trade.repository.InstallmentRepository#markPaid}로만, 연체는 markOverdue로만, 변경으로 닫기는 supersedeUnpaid로만 바꾼다(P4). */
 @Entity
 @Table(name = "tb_rpmt_inst_d")
 @Getter
@@ -30,6 +30,10 @@ public class Installment extends BaseTimeEntity {
 
     @Column(name = "ctrt_sn", nullable = false)
     private Long contractId;
+
+    /** 나누기 전 회차. 처음 일정이거나 이름이 그대로면 null */
+    @Column(name = "up_inst_sn")
+    private Long parentInstallmentId;
 
     /** 이 일정을 만든 차용증 버전. 처음 일정은 1 */
     @Column(name = "ctrt_ver_no", nullable = false)
@@ -76,9 +80,10 @@ public class Installment extends BaseTimeEntity {
     private Instant overdueNotifiedAt;
 
     @Builder
-    private Installment(Long contractId, int contractVersion, String contractNo, int installmentNo, String label,
-                        LocalDate dueDate, long principal, long interest) {
+    private Installment(Long contractId, Long parentInstallmentId, int contractVersion, String contractNo,
+                        int installmentNo, String label, LocalDate dueDate, long principal, long interest) {
         this.contractId = contractId;
+        this.parentInstallmentId = parentInstallmentId;
         this.contractVersion = contractVersion;
         this.contractNo = contractNo;
         this.installmentNo = installmentNo;

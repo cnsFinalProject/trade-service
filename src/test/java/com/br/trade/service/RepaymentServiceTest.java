@@ -20,7 +20,9 @@ import com.br.trade.dto.installment.InstallmentRepayRequest;
 import com.br.trade.dto.installment.RepaymentResponse;
 import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
+import com.br.trade.dto.transfer.ScheduleItem;
 import com.br.trade.dto.transfer.TransferStatusResponse.Status;
+import com.br.trade.event.ChangeAcceptedEvent;
 import com.sun.net.httpserver.HttpServer;
 import feign.RequestInterceptor;
 import java.io.IOException;
@@ -33,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -42,6 +45,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -106,6 +110,8 @@ class RepaymentServiceTest {
     @Autowired
     RepaymentService repaymentService;
     @Autowired
+    ScheduleChangeService scheduleChangeService;
+    @Autowired
     JdbcClient jdbcClient;
     @MockitoBean
     OpenBankingClient openBankingClient;
@@ -133,6 +139,8 @@ class RepaymentServiceTest {
 
     @BeforeEach
     void setUp() {
+        // 변경으로 생긴 회차가 옛 회차를 가리키면 지워지지 않는다.
+        jdbcClient.sql("UPDATE tb_rpmt_inst_d SET up_inst_sn = NULL").update();
         for (String table : List.of("tb_rmt_stp_d", "tb_rmt_t", "tb_rpmt_inst_d", "tb_otbx_evt_t")) {
             jdbcClient.sql("DELETE FROM " + table).update();
         }
@@ -490,6 +498,45 @@ class RepaymentServiceTest {
         assertThat(results).filteredOn(BusinessException.class::isInstance).singleElement()
                 .extracting(e -> ((BusinessException) e).getErrorCode().name()).isEqualTo("IDEMPOTENCY_KEY_REUSED");
         assertThat(repaymentCount()).isEqualTo(1);
+    }
+
+    @Test
+    void 일정이_먼저_바뀌면_옛_회차로_들어온_갚기를_거절한다() {
+        long old = payable();
+        beforeConsumeAnswer = () -> changeSchedule("1-1", TODAY.plusDays(1));
+
+        assertThatThrownBy(() -> repay(old, KEY_1)).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(TradeErrorCode.INSTALLMENT_NOT_PAYABLE));
+        assertThat(repaymentCount()).isZero();
+    }
+
+    @Test
+    void 바뀐_회차를_갚으면_새_차용증_번호로_알리고_완납에는_전후_회차가_모두_실린다() {
+        disbursed(10);
+        long first = saved("REPAY", 10, installment(10, 1, TODAY.minusMonths(1), "PAID"), "old-key", "SUCCEEDED");
+        step(first, "WITHDRAW", 1000);
+        step(first, "DEPOSIT", 1000);
+        installment(10, 2, TODAY, "SCHEDULED");
+        changeSchedule("2-1", TODAY);
+        long changed = jdbcClient.sql("SELECT sn FROM tb_rpmt_inst_d WHERE inst_indct_nm = '2-1'")
+                .query(Long.class).single();
+
+        awaitStatus(repay(changed, KEY_1).transferId(), "SUCCEEDED");
+
+        assertThat(eventBody("repayment-recorded")).contains("L-10-3").doesNotContain("L-10-2");
+        assertThat(eventBody("all-paid")).containsPattern("\"label\": ?\"1\"").containsPattern("\"label\": ?\"2-1\"");
+    }
+
+    private void changeSchedule(String label, LocalDate dueDate) {
+        ConsumerRecord<String, String> record = new ConsumerRecord<>(ChangeAcceptedEvent.TOPIC, 0, 0, "10", "{}");
+        record.headers().add("eventId", UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8));
+        scheduleChangeService.apply(record, new ChangeAcceptedEvent(10L, 31L, 3, "L-10-3",
+                List.of(new ScheduleItem(label, dueDate, 1000L))));
+    }
+
+    private String eventBody(String type) {
+        return jdbcClient.sql("SELECT telgm_cn FROM tb_otbx_evt_t WHERE evt_type_cd = ?").param(type)
+                .query(String.class).single();
     }
 
     private List<Object> together(Supplier<Object> one, Supplier<Object> two)
