@@ -130,7 +130,7 @@ public class InstallmentQueryService {
                                                        boolean canRepay) {
         return new InstallmentListResponse.Item(row.getId(), row.getLabel(), row.getDueDate(), row.getAmount(),
                 row.getStatus(),
-                row.getStatus() == InstallmentStatus.OVERDUE ? ChronoUnit.DAYS.between(row.getDueDate(), today) : 0,
+                overdueDays(row, today),
                 paidAt,
                 canRepay && REMAINING.contains(row.getStatus()) && !row.getDueDate().isAfter(today));
     }
@@ -140,7 +140,11 @@ public class InstallmentQueryService {
                 .map(TransferStep::getCompletedAt).orElse(null));
     }
 
-    private static long sum(List<Installment> installments, Collection<InstallmentStatus> statuses) {
+    static long overdueDays(Installment row, LocalDate today) {
+        return row.getStatus() == InstallmentStatus.OVERDUE ? ChronoUnit.DAYS.between(row.getDueDate(), today) : 0;
+    }
+
+    static long sum(List<Installment> installments, Collection<InstallmentStatus> statuses) {
         return installments.stream().filter(row -> statuses.contains(row.getStatus()))
                 .mapToLong(Installment::getAmount).sum();
     }

@@ -70,4 +70,8 @@ public interface InstallmentRepository extends JpaRepository<Installment, Long> 
                and i.dueDate in :dueDates
             """)
     List<RepaymentCheckEvent> findRepaymentChecks(Collection<LocalDate> dueDates);
+
+    /** 여러 계약의 회차. 계약 안의 순서는 API-TR-03과 같다(상환일 → 버전 → 회차 번호). */
+    List<Installment> findByContractIdInAndStatusNotOrderByContractIdAscDueDateAscContractVersionAscInstallmentNoAsc(
+            Collection<Long> contractIds, InstallmentStatus excluded);
 }
