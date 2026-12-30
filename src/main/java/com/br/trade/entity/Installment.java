@@ -9,13 +9,14 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import java.time.Instant;
 import java.time.LocalDate;
 import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
-/** tb_rpmt_inst_d · 상환 회차. 대여 송금의 입금이 끝나면 만든다. 갚음은 {@link com.br.trade.repository.InstallmentRepository#markPaid}로만 바꾼다(P4). 연체 알림 칸은 쓰는 단계에서 넣고, 그전에는 DB 기본값으로 남는다. */
+/** tb_rpmt_inst_d · 상환 회차. 대여 송금의 입금이 끝나면 만든다. 갚음은 {@link com.br.trade.repository.InstallmentRepository#markPaid}로만, 연체는 markOverdue로만 바꾼다(P4). */
 @Entity
 @Table(name = "tb_rpmt_inst_d")
 @Getter
@@ -69,6 +70,10 @@ public class Installment extends BaseTimeEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "stts_cd", nullable = false, length = 20)
     private InstallmentStatus status;
+
+    /** 연체 신호를 보낸 시각. 회차마다 한 번이라 비어 있을 때만 보낸다 */
+    @Column(name = "arg_noti_sndng_dt")
+    private Instant overdueNotifiedAt;
 
     @Builder
     private Installment(Long contractId, int contractVersion, String contractNo, int installmentNo, String label,
