@@ -9,3 +9,7 @@ br:
   transfer:
     # 확인 중 송금 정리가 테스트 중에 저절로 돌아 다른 테스트의 데이터를 건드리지 않게 끈다
     recovery-cron: "-"
+  overdue:
+    # 연체 판정과 알림 신호도 같은 까닭으로 끈다
+    judge-cron: "-"
+    notify-cron: "-"
