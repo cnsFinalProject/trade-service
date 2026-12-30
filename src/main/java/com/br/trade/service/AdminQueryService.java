@@ -1,5 +1,7 @@
 package com.br.trade.service;
 
+import com.br.common.error.BusinessException;
+import com.br.trade.dto.admin.AdminTransferResponse;
 import com.br.trade.dto.admin.TransferIssueListResponse;
 import com.br.trade.dto.admin.TransferIssueListResponse.Item;
 import com.br.trade.dto.admin.TransferIssueListResponse.Type;
@@ -12,7 +14,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** INT-TR-06 / F-ADM-06 관리자용 처리 이상 건 조회. */
+/** 관리자용 조회. 당사자를 따지지 않고 trade DB만 읽는다. */
 @Service
 @RequiredArgsConstructor
 public class AdminQueryService {
@@ -24,7 +26,14 @@ public class AdminQueryService {
 
     private final TransferRepository transferRepository;
 
-    /** since가 null이면 전체를 준다. 두 조회 사이에 상태가 바뀐 송금이 빠지거나 두 번 나오지 않게 한 트랜잭션에서 읽는다. */
+    /** INT-TR-05 / F-ADM-05. 대여 송금과 갚기를 모두 찾는다. */
+    @Transactional(readOnly = true)
+    public AdminTransferResponse getTransfer(String requestNo) {
+        return transferRepository.findByRequestNo(requestNo).map(AdminTransferResponse::of)
+                .orElseThrow(() -> new BusinessException(TradeErrorCode.TRANSFER_NOT_FOUND));
+    }
+
+    /** INT-TR-06 / F-ADM-06. since가 null이면 전체를 준다. 두 조회 사이에 상태가 바뀐 송금이 빠지거나 두 번 나오지 않게 한 트랜잭션에서 읽는다. */
     @Transactional(readOnly = true)
     public TransferIssueListResponse getTransferIssues(Instant since) {
         Instant now = Instant.now();
