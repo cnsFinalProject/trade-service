@@ -2,13 +2,16 @@ package com.br.trade.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.common.error.ErrorCode;
 import com.br.trade.HomeTestData;
+import com.br.trade.dto.transfer.TransferRecordResponse;
 import com.br.trade.dto.transfer.TransferStatusResponse;
 import com.br.trade.dto.transfer.TransferStatusResponse.NextAction;
 import com.br.trade.dto.transfer.TransferStatusResponse.Status;
@@ -18,8 +21,12 @@ import com.br.trade.entity.TransferStatus;
 import com.br.trade.entity.TransferStepStatus;
 import com.br.trade.entity.TransferStepType;
 import com.br.trade.repository.TransferStepRepository;
+import jakarta.persistence.EntityManagerFactory;
 import java.time.Instant;
+import java.util.List;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,8 +55,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mariadb.MariaDBContainer;
 import org.testcontainers.utility.DockerImageName;
 
-/** API-TR-05 · 13의 값. 계약 10의 대여 송금은 LENDER가 보내고 갚기는 BORROWER가 보낸다. */
-@DataJpaTest
+/** API-TR-05 · 06 · 13의 값. 계약 10의 대여 송금은 LENDER가 보내고 갚기는 BORROWER가 보낸다. */
+@DataJpaTest(properties = "spring.jpa.properties.hibernate.generate_statistics=true")
 @Import(TransferQueryService.class)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -77,6 +84,8 @@ class TransferQueryServiceTest {
     TransferStepRepository stepRepository;
     @Autowired
     PlatformTransactionManager transactionManager;
+    @Autowired
+    EntityManagerFactory entityManagerFactory;
     @Autowired
     JdbcClient jdbcClient;
 
@@ -218,6 +227,156 @@ class TransferQueryServiceTest {
         assertThat(before.withdrawnAt()).isNull();
         assertThat(after.status()).isEqualTo(Status.COMPLETED);
         assertThat(after.withdrawnAt()).isEqualTo(WITHDRAWN_AT);
+    }
+
+    // API-TR-06
+
+    @Test
+    void 송금_기록이_없으면_누구에게나_빈_목록이고_단계를_조회하지_않는다() {
+        data.disburse(CONTRACT + 1, LENDER, BORROWER);
+
+        for (long userId : new long[] {LENDER, BORROWER, STRANGER}) {
+            assertThat(records(userId)).isEmpty();
+        }
+        verifyNoInteractions(stepRepository);
+    }
+
+    @ParameterizedTest
+    @EnumSource(TransferStatus.class)
+    void 송금_기록이_있으면_상태와_상관없이_남은_거절한다(TransferStatus status) {
+        data.disburse(CONTRACT, LENDER, BORROWER, status);
+
+        assertRejected(() -> records(STRANGER), CommonErrorCode.NOT_PARTY);
+    }
+
+    @Test
+    void 실패한_대여_송금만_있으면_받는_사람은_거절이_아니라_빈_목록이다() {
+        long id = data.disburse(CONTRACT, LENDER, BORROWER, TransferStatus.FAILED);
+
+        assertThat(records(LENDER)).extracting(TransferRecordResponse::transferId).containsExactly(id);
+        assertThat(records(BORROWER)).isEmpty();
+    }
+
+    @Test
+    void 실패하고_돌려준_뒤_성공하면_받는_사람은_성공한_것만_본다() {
+        long failed = data.disburse(CONTRACT, LENDER, BORROWER, TransferStatus.FAILED);
+        data.failureCode(failed, TransferFailureCode.INSUFFICIENT_BALANCE);
+        long returned = data.disburse(CONTRACT, LENDER, BORROWER, TransferStatus.FAILED);
+        data.failureCode(returned, TransferFailureCode.DEPOSIT_REJECTED_RETURNED);
+        data.step(returned, TransferStepType.WITHDRAW, TransferStepStatus.SUCCEEDED, WITHDRAWN_AT);
+        data.step(returned, TransferStepType.RETURN, TransferStepStatus.SUCCEEDED, COMPLETED_AT);
+        long succeeded = data.disburse(CONTRACT, LENDER, BORROWER);
+        data.step(succeeded, TransferStepType.WITHDRAW, TransferStepStatus.SUCCEEDED, WITHDRAWN_AT);
+        data.step(succeeded, TransferStepType.DEPOSIT, TransferStepStatus.SUCCEEDED, COMPLETED_AT);
+
+        assertThat(records(LENDER)).extracting(TransferRecordResponse::transferId, TransferRecordResponse::status,
+                TransferRecordResponse::withdrawnAt, TransferRecordResponse::depositedAt,
+                TransferRecordResponse::returned).containsExactly(
+                tuple(failed, Status.FAILED, null, null, false),
+                tuple(returned, Status.FAILED, WITHDRAWN_AT, null, true),
+                tuple(succeeded, Status.COMPLETED, WITHDRAWN_AT, COMPLETED_AT, false));
+        assertThat(records(BORROWER)).extracting(TransferRecordResponse::transferId).containsExactly(succeeded);
+    }
+
+    @Test
+    void 실패한_갚기는_빌린_사람에게만_나온다() {
+        long disbursement = data.disburse(CONTRACT, LENDER, BORROWER);
+        long repayment = data.repay(CONTRACT, data.installment(CONTRACT, 1, 1, "1", "2027-01-31", 1000, "SCHEDULED"),
+                BORROWER, LENDER, 1000, TransferStatus.FAILED);
+
+        assertThat(records(BORROWER)).extracting(TransferRecordResponse::transferId)
+                .containsExactly(disbursement, repayment);
+        assertThat(records(LENDER)).extracting(TransferRecordResponse::transferId).containsExactly(disbursement);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"REQUESTED, REQUESTED", "UNKNOWN, CONFIRMING", "RETURN_HELD, CONFIRMING"})
+    void 결과가_정해지지_않은_송금은_두_사람_모두에게_나온다(TransferStatus status, Status shown) {
+        data.disburse(CONTRACT, LENDER, BORROWER, status);
+
+        for (long userId : new long[] {LENDER, BORROWER}) {
+            assertThat(records(userId)).extracting(TransferRecordResponse::status, TransferRecordResponse::returned)
+                    .containsExactly(tuple(shown, false));
+        }
+    }
+
+    @Test
+    void 요청한_순서이고_시각이_같으면_번호_순서이며_다른_계약은_섞이지_않는다() {
+        long last = data.disburse(CONTRACT, LENDER, BORROWER);
+        data.requestedAt(last, REQUESTED_AT.plusSeconds(1));
+        long second = data.disburse(CONTRACT, LENDER, BORROWER, TransferStatus.FAILED);
+        long third = data.disburse(CONTRACT, LENDER, BORROWER, TransferStatus.FAILED);
+        long first = data.disburse(CONTRACT, LENDER, BORROWER, TransferStatus.FAILED);
+        data.requestedAt(first, REQUESTED_AT.minusSeconds(1));
+        data.disburse(CONTRACT + 1, LENDER, BORROWER);
+
+        assertThat(records(LENDER)).extracting(TransferRecordResponse::transferId)
+                .containsExactly(first, second, third, last);
+    }
+
+    @Test
+    void 보낸_곳과_받은_곳은_보는_사람에_맞게_나오고_글자로_바꾸면_이름이_없다() {
+        data.disburse(CONTRACT, LENDER, BORROWER);
+        data.repay(CONTRACT, data.installment(CONTRACT, 1, 1, "1", "2027-01-31", 1000, "PAID"), BORROWER, LENDER, 1000);
+        String mine = "내 주계좌";
+        String lender = HomeTestData.NAME + LENDER + "님 주계좌";
+        String borrower = HomeTestData.NAME + BORROWER + "님 주계좌";
+
+        assertThat(records(LENDER)).extracting(TransferRecordResponse::kind, TransferRecordResponse::fromLabel,
+                TransferRecordResponse::toLabel).containsExactly(
+                tuple(TransferKind.DISBURSE, mine, borrower), tuple(TransferKind.REPAY, borrower, mine));
+        assertThat(records(BORROWER)).extracting(TransferRecordResponse::kind, TransferRecordResponse::fromLabel,
+                TransferRecordResponse::toLabel).containsExactly(
+                tuple(TransferKind.DISBURSE, lender, mine), tuple(TransferKind.REPAY, mine, lender));
+        assertThat(service.getTransfers(CONTRACT, LENDER).toString()).contains("transferId=")
+                .doesNotContain(HomeTestData.NAME);
+    }
+
+    @Test
+    void 송금이_늘어도_쿼리_수가_같다() {
+        addRepayment(1);
+        long queriesOfOne = countQueries(() -> records(LENDER));
+        for (int no = 2; no <= 5; no++) {
+            addRepayment(no);
+        }
+
+        assertThat(records(LENDER)).hasSize(5)
+                .extracting(TransferRecordResponse::withdrawnAt).containsOnly(WITHDRAWN_AT);
+        assertThat(countQueries(() -> records(LENDER))).isEqualTo(queriesOfOne).isEqualTo(2);
+    }
+
+    @Test
+    void 내역도_읽는_사이에_송금이_끝나면_앞_시점의_값을_준다() {
+        long id = data.disburse(CONTRACT, LENDER, BORROWER, TransferStatus.REQUESTED);
+        data.step(id, TransferStepType.WITHDRAW, TransferStepStatus.REQUESTED, null);
+        Answer<?> realFind = mockingDetails(stepRepository).getMockCreationSettings().getDefaultAnswer();
+        doAnswer(find -> {
+            completeInOtherTransaction(id);
+            return realFind.answer(find);
+        }).doAnswer(realFind).when(stepRepository)
+                .findByTransferIdInAndStatus(List.of(id), TransferStepStatus.SUCCEEDED);
+
+        assertThat(records(LENDER)).extracting(TransferRecordResponse::status, TransferRecordResponse::withdrawnAt)
+                .containsExactly(tuple(Status.REQUESTED, null));
+        assertThat(records(LENDER)).extracting(TransferRecordResponse::status, TransferRecordResponse::withdrawnAt)
+                .containsExactly(tuple(Status.COMPLETED, WITHDRAWN_AT));
+    }
+
+    private List<TransferRecordResponse> records(long userId) {
+        return service.getTransfers(CONTRACT, userId).items();
+    }
+
+    private void addRepayment(int no) {
+        long id = data.repay(CONTRACT, data.installment(CONTRACT, 1, no, "" + no, "2027-01-31", 1000, "PAID"),
+                BORROWER, LENDER, 1000);
+        data.step(id, TransferStepType.WITHDRAW, TransferStepStatus.SUCCEEDED, WITHDRAWN_AT);
+    }
+
+    private long countQueries(Runnable read) {
+        Statistics statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        statistics.clear();
+        read.run();
+        return statistics.getPrepareStatementCount();
     }
 
     private void completeInOtherTransaction(long transferId) {

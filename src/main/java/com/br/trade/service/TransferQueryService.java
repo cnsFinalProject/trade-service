@@ -2,13 +2,21 @@ package com.br.trade.service;
 
 import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
+import com.br.trade.dto.transfer.TransferRecordListResponse;
+import com.br.trade.dto.transfer.TransferRecordResponse;
 import com.br.trade.dto.transfer.TransferStatusResponse;
 import com.br.trade.entity.Transfer;
+import com.br.trade.entity.TransferStatus;
 import com.br.trade.entity.TransferStep;
+import com.br.trade.entity.TransferStepStatus;
+import com.br.trade.entity.TransferStepType;
 import com.br.trade.repository.TransferRepository;
 import com.br.trade.repository.TransferStepRepository;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -35,6 +43,35 @@ public class TransferQueryService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public TransferStatusResponse getTransferByRequestNo(String requestNo, long userId) {
         return toStatus(transferRepository.findByRequestNo(requestNo), userId);
+    }
+
+    /**
+     * API-TR-06. 기록이 없으면 누구에게나 빈 목록이다. 실패한 송금은 보낸 사람에게만 준다.
+     * 당사자는 실패한 것을 빼기 전에 본다. 뺀 뒤에 보면 실패한 송금만 있는 계약의 받는 사람이 당사자가 아닌 것이 된다.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public TransferRecordListResponse getTransfers(long contractId, long userId) {
+        List<Transfer> transfers = transferRepository.findByContractIdOrderByRequestedAtAscIdAsc(contractId);
+        if (!transfers.isEmpty() && transfers.stream().noneMatch(transfer -> isParty(transfer, userId))) {
+            throw new BusinessException(CommonErrorCode.NOT_PARTY);
+        }
+        List<Transfer> visible = transfers.stream()
+                .filter(transfer -> transfer.getStatus() != TransferStatus.FAILED || transfer.getSenderId() == userId)
+                .toList();
+        Map<Long, Instant> withdrawnAt = findWithdrawnAt(visible);
+        return new TransferRecordListResponse(visible.stream()
+                .map(transfer -> TransferRecordResponse.of(transfer, withdrawnAt.get(transfer.getId()), userId))
+                .toList());
+    }
+
+    private Map<Long, Instant> findWithdrawnAt(List<Transfer> transfers) {
+        if (transfers.isEmpty()) {
+            return Map.of();
+        }
+        return stepRepository.findByTransferIdInAndStatus(
+                        transfers.stream().map(Transfer::getId).toList(), TransferStepStatus.SUCCEEDED).stream()
+                .filter(step -> step.getType() == TransferStepType.WITHDRAW)
+                .collect(Collectors.toMap(TransferStep::getTransferId, TransferStep::getCompletedAt));
     }
 
     private TransferStatusResponse toStatus(Optional<Transfer> found, long userId) {

@@ -71,6 +71,11 @@ public class HomeTestData {
                 .params(Arrays.asList(code == null ? null : code.name(), transferId)).update();
     }
 
+    public void requestedAt(long transferId, Instant requestedAt) {
+        jdbcClient.sql("update tb_rmt_t set dmnd_dt = ? where sn = ?")
+                .params(LocalDateTime.ofInstant(requestedAt, ZoneOffset.UTC), transferId).update();
+    }
+
     /** completedAt은 성공한 단계에만 넣는다(DB CHECK). */
     public void step(long transferId, TransferStepType type, TransferStepStatus status, Instant completedAt) {
         serial++;

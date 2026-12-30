@@ -21,6 +21,9 @@ public interface TransferRepository extends JpaRepository<Transfer, Long> {
 
     Optional<Transfer> findByRequestNo(String requestNo);
 
+    /** 계약의 송금 기록 전부. 종류와 상태를 가리지 않고 요청한 순서로 준다. */
+    List<Transfer> findByContractIdOrderByRequestedAtAscIdAsc(Long contractId);
+
     /** 계약의 실패하지 않은 대여 송금. 유일 제약(actvtn_dtbn_key)이 있어 많아야 1건이다. */
     @Query("""
             select t from Transfer t
