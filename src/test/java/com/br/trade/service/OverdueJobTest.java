@@ -351,6 +351,21 @@ class OverdueJobTest {
     }
 
     @Test
+    void 끊긴_작업의_잠금이_남아_있으면_풀린_뒤에_상환일_신호를_보낸다() {
+        job.signal(at("2026-01-08T09:00"), true);
+        long due = installment(1, "2026-01-09", "SCHEDULED");
+        jdbcClient.sql("update shedlock set locked_at = '2026-01-08 00:00:00', lock_until = '2037-01-01 00:00:00'")
+                .update();
+
+        scheduler(NOTIFY_CRON).catchUp(at("2026-01-08T09:05"));
+        assertThat(signals()).isEmpty();
+
+        lastRunAt("2026-01-08 00:00:00");
+        scheduler(NOTIFY_CRON).catchUp(at("2026-01-08T09:16"));
+        assertThat(signals("DUE_ALERT")).containsExactly(due);
+    }
+
+    @Test
     void 아홉_시_전에_켜지면_기다린다() {
         long id = installment(1, "2026-01-07", "SCHEDULED");
 

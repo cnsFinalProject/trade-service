@@ -4,6 +4,7 @@ import com.br.trade.repository.SignalHistoryRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZonedDateTime;
+import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -38,7 +39,9 @@ public class OverdueScheduler {
         job.signal(Clock.systemUTC(), true);
     }
 
+    /** 끊긴 작업의 잠금(10분)이 남아 있으면 켜질 때는 건너뛰므로, 풀린 뒤에 한 번 더 한다. */
     @EventListener(ApplicationReadyEvent.class)
+    @Scheduled(initialDelay = 11, timeUnit = TimeUnit.MINUTES)
     public void catchUp() {
         try {
             catchUp(Clock.systemUTC());
