@@ -2,6 +2,7 @@ package com.br.trade.controller;
 
 import com.br.common.auth.AuthUser;
 import com.br.common.auth.CurrentUser;
+import com.br.trade.dto.transfer.TransferRecordListResponse;
 import com.br.trade.dto.transfer.TransferStatusResponse;
 import com.br.trade.service.TransferQueryService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -30,5 +31,11 @@ public class TransferController {
     @Operation(summary = "API-TR-13 / F-TR-02 · 송금 요청 상태 조회")
     public TransferStatusResponse getTransferByRequestNo(@CurrentUser AuthUser user, @PathVariable String requestNo) {
         return transferQueryService.getTransferByRequestNo(requestNo, user.userId());
+    }
+
+    @GetMapping("/contracts/{contractId}/transfers")
+    @Operation(summary = "API-TR-06 / F-TR-02 · F-TR-14 · 송금 내역 조회")
+    public TransferRecordListResponse getTransfers(@CurrentUser AuthUser user, @PathVariable long contractId) {
+        return transferQueryService.getTransfers(contractId, user.userId());
     }
 }

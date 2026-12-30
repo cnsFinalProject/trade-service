@@ -169,8 +169,41 @@ class TransferControllerTest {
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
     }
 
+    @Test
+    void 송금_내역의_응답_칸이_명세와_똑같다() throws Exception {
+        long returned = data.disburse(CONTRACT, LENDER, BORROWER, TransferStatus.FAILED);
+        data.failureCode(returned, TransferFailureCode.DEPOSIT_REJECTED_RETURNED);
+        data.step(returned, TransferStepType.WITHDRAW, TransferStepStatus.SUCCEEDED,
+                Instant.parse("2026-12-01T03:00:00.500Z"));
+        long succeeded = data.disburse(CONTRACT, LENDER, BORROWER);
+        String returnedNo = JsonPath.read(body(call("/transfers/" + returned, LENDER)), "$.transferNo");
+        String succeededNo = JsonPath.read(body(call("/transfers/" + succeeded, LENDER)), "$.transferNo");
+
+        call("/contracts/10/transfers", LENDER).andExpect(status().isOk()).andExpect(content().json("""
+                {"items": [
+                  {"transferId": %d, "transferNo": "%s", "kind": "DISBURSE", "amount": 100000, "status": "FAILED",
+                   "requestedAt": "2026-12-01T03:00:00Z", "withdrawnAt": "2026-12-01T03:00:00.500Z",
+                   "depositedAt": null, "fromLabel": "내 주계좌", "toLabel": "가짜이름2님 주계좌", "returned": true},
+                  {"transferId": %d, "transferNo": "%s", "kind": "DISBURSE", "amount": 100000, "status": "COMPLETED",
+                   "requestedAt": "2026-12-01T03:00:00Z", "withdrawnAt": null,
+                   "depositedAt": "2026-12-01T03:00:01Z", "fromLabel": "내 주계좌", "toLabel": "가짜이름2님 주계좌",
+                   "returned": false}]}
+                """.formatted(returned, returnedNo, succeeded, succeededNo), JsonCompareMode.STRICT));
+    }
+
+    @Test
+    void 송금_내역은_기록이_없으면_빈_목록이고_남의_것은_403이고_숫자가_아니면_400이다() throws Exception {
+        call("/contracts/10/transfers", STRANGER).andExpect(status().isOk())
+                .andExpect(content().json("{\"items\": []}", JsonCompareMode.STRICT));
+        data.disburse(CONTRACT, LENDER, BORROWER);
+        call("/contracts/10/transfers", STRANGER).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("NOT_PARTY"));
+        call("/contracts/abc/transfers", LENDER).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"/transfers/1", "/transfer-requests/T-NONE"})
+    @ValueSource(strings = {"/transfers/1", "/transfer-requests/T-NONE", "/contracts/10/transfers"})
     void 회원_번호가_없으면_401이다(String path) throws Exception {
         mockMvc.perform(get("/api/v1" + path)).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
