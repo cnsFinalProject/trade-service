@@ -3,16 +3,27 @@ package com.br.trade.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.br.trade.HomeTestData;
+import com.br.trade.client.ContractClient;
+import com.br.trade.client.OpenBankingClient;
+import com.br.trade.client.UserClient;
+import com.br.trade.entity.TransferFailureCode;
+import com.br.trade.entity.TransferStatus;
 import com.br.trade.entity.TransferStepStatus;
+import com.br.trade.entity.TransferStepType;
 import com.br.trade.repository.TransferStepRepository;
 import com.jayway.jsonpath.JsonPath;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +37,8 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -35,7 +48,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mariadb.MariaDBContainer;
 import org.testcontainers.utility.DockerImageName;
 
-/** INT-TR-06을 주소부터 DB까지 확인한다. */
+/** INT-TR-05 · 06을 주소부터 DB까지 확인한다. */
 @SpringBootTest(properties = "SERVICE_TOKEN=test-service-token")
 @AutoConfigureMockMvc
 @Testcontainers
@@ -57,7 +70,14 @@ class AdminInternalControllerTest {
     TransactionTemplate transactionTemplate;
     @Autowired
     JdbcClient jdbcClient;
+    @MockitoBean
+    ContractClient contractClient;
+    @MockitoBean
+    UserClient userClient;
+    @MockitoBean
+    OpenBankingClient openBankingClient;
 
+    private HomeTestData data;
     private int serial;
 
     @BeforeEach
@@ -65,12 +85,82 @@ class AdminInternalControllerTest {
         jdbcClient.sql("DELETE FROM tb_rmt_stp_d").update();
         jdbcClient.sql("DELETE FROM tb_rmt_t").update();
         jdbcClient.sql("DELETE FROM tb_rpmt_inst_d").update();
+        data = new HomeTestData(jdbcClient);
     }
 
     @AfterEach
-    void 로그에_이름과_핀테크이용번호가_없다(CapturedOutput output) {
-        assertThat(output.getAll()).doesNotContain(NAME, FINTECH_USE_NUM);
+    void 다른_서비스와_은행을_부르지_않고_로그에_이름과_핀테크이용번호가_없다(CapturedOutput output) {
+        verifyNoInteractions(contractClient, userClient, openBankingClient);
+        assertThat(output.getAll()).doesNotContain(NAME, FINTECH_USE_NUM, HomeTestData.FINTECH);
     }
+
+    // INT-TR-05
+
+    @Test
+    void 거래_조회의_응답_칸이_명세와_똑같고_없는_값은_null이다() throws Exception {
+        long lent = data.disburse(10, 1, 2);
+        long returned = data.repay(10, data.installment(10, 1, 1, "1", "2027-01-31", 1000, "SCHEDULED"), 2, 1, 1000,
+                TransferStatus.FAILED);
+        data.failureCode(returned, TransferFailureCode.DEPOSIT_REJECTED_RETURNED);
+
+        transfer(requestNo(lent)).andExpect(status().isOk()).andExpect(content().json("""
+                {"transfer": {"transferId": %d, "requestNo": "%s", "kind": "DISBURSE", "amount": 100000,
+                 "status": "COMPLETED", "failureCode": null, "requestedAt": "2026-12-01T03:00:00Z",
+                 "completedAt": "2026-12-01T03:00:01Z"}}
+                """.formatted(lent, requestNo(lent)), JsonCompareMode.STRICT));
+        transfer(requestNo(returned)).andExpect(status().isOk()).andExpect(content().json("""
+                {"transfer": {"transferId": %d, "requestNo": "%s", "kind": "REPAY", "amount": 1000,
+                 "status": "FAILED", "failureCode": "DEPOSIT_REJECTED_RETURNED",
+                 "requestedAt": "2026-12-01T03:00:00Z", "completedAt": null}}
+                """.formatted(returned, requestNo(returned)), JsonCompareMode.STRICT));
+    }
+
+    @Test
+    void 반환_보류는_확인_중으로만_보인다() throws Exception {
+        long id = data.disburse(10, 1, 2, TransferStatus.RETURN_HELD);
+
+        assertThat(body(transfer(requestNo(id)))).contains("\"status\":\"CONFIRMING\"").doesNotContain("RETURN_HELD");
+    }
+
+    @Test
+    void 없는_번호는_404이고_경고_로그와_받은_번호를_남기지_않는다(CapturedOutput output) throws Exception {
+        transfer("T-NONE-404").andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("TRANSFER_NOT_FOUND"));
+
+        assertThat(output.getAll()).doesNotContain("T-NONE-404");
+        assertThat(output.getAll().lines().filter(line -> line.contains("TRANSFER_NOT_FOUND")))
+                .noneMatch(line -> line.contains(" WARN ") || line.contains(" ERROR "));
+    }
+
+    @Test
+    void 요청번호가_없거나_비었거나_빈칸만_있으면_400이다() throws Exception {
+        for (String requestNo : new String[] {null, "", "   "}) {
+            transfer(requestNo).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+    }
+
+    @Test
+    void 거래를_여러_번_조회해도_송금과_단계와_회차가_그대로다() throws Exception {
+        long id = data.repay(10, data.installment(10, 1, 1, "1", "2027-01-31", 1000, "SCHEDULED"), 2, 1, 1000,
+                TransferStatus.UNKNOWN);
+        data.step(id, TransferStepType.WITHDRAW, TransferStepStatus.UNKNOWN, null);
+        List<Map<String, Object>> before = rows();
+
+        for (int i = 0; i < 3; i++) {
+            transfer(requestNo(id)).andExpect(status().isOk());
+        }
+
+        assertThat(rows()).hasSize(3).isEqualTo(before);
+    }
+
+    @Test
+    void 거래_조회도_서비스_토큰이_없으면_401이다() throws Exception {
+        mockMvc.perform(get("/internal/admin/transfers").param("requestNo", "T-NONE"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    // INT-TR-06
 
     @Test
     void 반환_보류인_대여와_갚기만_명세의_칸으로_준다() throws Exception {
@@ -195,6 +285,33 @@ class AdminInternalControllerTest {
     @Test
     void 서비스_토큰이_없으면_401이다() throws Exception {
         mockMvc.perform(get("/internal/admin/transfers/issues")).andExpect(status().isUnauthorized());
+    }
+
+    private ResultActions transfer(String requestNo) throws Exception {
+        MockHttpServletRequestBuilder request = get("/internal/admin/transfers")
+                .header("X-Service-Token", "test-service-token");
+        if (requestNo != null) {
+            request.param("requestNo", requestNo);
+        }
+        ResultActions result = mockMvc.perform(request);
+        assertThat(body(result)).doesNotContain(HomeTestData.NAME, HomeTestData.FINTECH);
+        return result;
+    }
+
+    private static String body(ResultActions result) throws Exception {
+        return result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+    }
+
+    private String requestNo(long transferId) {
+        return jdbcClient.sql("SELECT dmnd_no FROM tb_rmt_t WHERE sn = ?").param(transferId)
+                .query(String.class).single();
+    }
+
+    /** 송금 · 단계 · 회차의 모든 줄. */
+    private List<Map<String, Object>> rows() {
+        return Stream.of("tb_rmt_t", "tb_rmt_stp_d", "tb_rpmt_inst_d")
+                .flatMap(table -> jdbcClient.sql("SELECT * FROM " + table + " ORDER BY sn").query().listOfRows().stream())
+                .toList();
     }
 
     private ResultActions issues(String since) throws Exception {

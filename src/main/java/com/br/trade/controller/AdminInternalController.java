@@ -1,9 +1,11 @@
 package com.br.trade.controller;
 
+import com.br.trade.dto.admin.AdminTransferResponse;
 import com.br.trade.dto.admin.TransferIssueListResponse;
 import com.br.trade.service.AdminQueryService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.constraints.NotBlank;
 import java.time.Instant;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,6 +21,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminInternalController {
 
     private final AdminQueryService adminQueryService;
+
+    @GetMapping("/transfers")
+    @Operation(summary = "INT-TR-05 / F-ADM-05 · 거래 요청번호로 조회")
+    public AdminTransferResponse getTransfer(@RequestParam @NotBlank String requestNo) {
+        return adminQueryService.getTransfer(requestNo);
+    }
 
     @GetMapping("/transfers/issues")
     @Operation(summary = "INT-TR-06 / F-ADM-06 · 처리 이상 건 목록(반환 보류, 30분 넘게 확인 중)")
