@@ -2,7 +2,9 @@ package com.br.trade.service;
 
 import com.br.trade.client.OpenBankingClient;
 import com.br.trade.dto.openbanking.TransferAnswer;
+import com.br.trade.dto.openbanking.TransferOutcome;
 import com.br.trade.dto.openbanking.TransferResult;
+import com.br.trade.dto.transfer.TransferDisburseRequest;
 import com.br.trade.dto.transfer.TransferFault;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferStep;
@@ -23,8 +25,29 @@ public class TransferSendService {
     private final OpenBankingClient openBankingClient;
     private final ResultClassifier resultClassifier;
     private final TransferResultService transferResultService;
+    private final BankStatusService bankStatusService;
     /** local · dev에만 있다. */
     private final Optional<TransferFaultService> transferFaultService;
+
+    /**
+     * 새로 접수한 대여 송금을 처음 보낸다. 받는 사람 은행이 점검이면 출금하지 않고, 출금이 점검으로 거절된 것과 같게 끝낸다(F-TR-19).
+     * 이미 접수가 커밋돼 예외를 던지지 않는다. 이벤트를 다시 처리해도 중복으로 걸러져 송금이 나가지 않는다.
+     */
+    public void sendDisbursement(TransferStep withdraw, TransferDisburseRequest request) {
+        if (!bankStatusService.isReceiverBankUnderMaintenance(withdraw.getTransferId(), request.receiver())) {
+            sendNew(withdraw, request.sender().userId());
+            return;
+        }
+        try {
+            transferResultService.record(withdraw, new TransferResult(TransferOutcome.MAINTENANCE, null));
+            log.info("받는 은행이 점검이라 출금하지 않음 transferId={} contractId={}",
+                    withdraw.getTransferId(), request.contractId());
+        } catch (RuntimeException e) {
+            // 남은 단계는 1분 작업이 결과조회로 이어 간다. 은행에 없는 번호라 출금 안 됨으로 끝난다
+            log.error("받는 은행 점검으로 끝내다 멈춤 transferId={} stepId={} {}",
+                    withdraw.getTransferId(), withdraw.getId(), e.getClass().getSimpleName());
+        }
+    }
 
     /** 새로 접수한 송금을 처음 보낸다. 보낸 사람이 켜 둔 장애 시연(F-TR-21)이 있으면 꺼내, 이 송금의 고른 단계에만 붙인다. */
     public void sendNew(TransferStep first, long senderId) {

@@ -14,10 +14,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.br.common.error.BusinessException;
+import com.br.common.error.CommonErrorCode;
 import com.br.common.event.OutboxRelay;
 import com.br.trade.client.OpenBankingClient;
 import com.br.trade.dto.installment.InstallmentRepayRequest;
 import com.br.trade.dto.installment.RepaymentResponse;
+import com.br.trade.dto.openbanking.BankStatusListResponse.Bank;
 import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
 import com.br.trade.dto.transfer.ScheduleItem;
@@ -148,9 +150,10 @@ class RepaymentServiceTest {
         callsInTransaction.set(0);
         beforeConsumeAnswer = () -> { };
         userAnswers.clear();
-        userAnswers.put(accountPath(BORROWER), "200 " + account(BORROWER_FINTECH, BORROWER_NAME));
+        userAnswers.put(accountPath(BORROWER), "200 " + account(BORROWER_FINTECH, BORROWER_NAME, "902"));
         userAnswers.put(accountPath(LENDER), "200 " + account(LENDER_FINTECH, LENDER_NAME));
         userAnswers.put(CONSUME, "200 {\"valid\":true,\"reason\":null}");
+        banks("Y", "Y");
         available(10_000);
         when(openBankingClient.withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any(), any()))
                 .thenReturn(SUCCESS);
@@ -212,6 +215,7 @@ class RepaymentServiceTest {
             assertThat(userCalls).containsExactly(accountPath(BORROWER), accountPath(LENDER), CONSUME
                     + " {\"approvalToken\":\"" + TOKEN + "\",\"userId\":2,\"purpose\":\"REPAY\",\"targetId\":"
                     + installmentId + ",\"operationId\":\"" + KEY_1 + "\"}");
+            verify(openBankingClient).getBankStatuses();
         } finally {
             bankMayAnswer.countDown();
         }
@@ -360,6 +364,43 @@ class RepaymentServiceTest {
         assertThat(repaymentCount()).isZero();
         assertNotConsumed();
         verifyNotSent();
+    }
+
+    @ParameterizedTest(name = "빌려준 사람 은행 {0}, 빌린 사람 은행 {1}")
+    @CsvSource({"Y, E", "E, Y", "E, E"})
+    void 한_사람_은행이라도_점검이면_거절하고_열린_뒤_같은_키로_다시_보내면_접수된다(String lenderBank, String borrowerBank) {
+        long installmentId = payable();
+        banks(lenderBank, borrowerBank);
+
+        assertRejected(BORROWER, installmentId, 1000, 503, "BANK_MAINTENANCE", Map.of());
+        assertThat(userCalls).containsExactly(accountPath(BORROWER), accountPath(LENDER));
+        verify(openBankingClient).getBankStatuses();
+        verify(openBankingClient, never()).getAvailableAmount(any(), any());
+
+        banks("Y", "Y");
+
+        assertThat(repay(installmentId, KEY_1).status()).isEqualTo(Status.REQUESTED);
+    }
+
+    @Test
+    void 은행_상태를_받지_못하면_503이고_승인_토큰을_쓰지_않는다() {
+        long installmentId = payable();
+        when(openBankingClient.getBankStatuses())
+                .thenThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+
+        assertRejected(BORROWER, installmentId, 1000, 503, "UPSTREAM_UNAVAILABLE", Map.of());
+
+        assertNotConsumed();
+    }
+
+    @Test
+    void 빌려준_사람_은행_코드가_목록에_없으면_503이고_승인_토큰을_쓰지_않는다() {
+        long installmentId = payable();
+        userAnswers.put(accountPath(LENDER), "200 " + account(LENDER_FINTECH, LENDER_NAME, "903"));
+
+        assertRejected(BORROWER, installmentId, 1000, 503, "UPSTREAM_UNAVAILABLE", Map.of());
+
+        assertNotConsumed();
     }
 
     @Test
@@ -604,6 +645,15 @@ class RepaymentServiceTest {
                 .withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any(), any());
     }
 
+    /** 빌려준 사람은 901, 빌린 사람은 902다. */
+    private void banks(String lenderBank, String borrowerBank) {
+        // when(...)으로 다시 걸면 앞의 가짜 응답이 한 번 실행되지만 부른 횟수에는 들어가지 않는다
+        when(openBankingClient.getBankStatuses()).thenAnswer(call -> {
+            countInTransaction();
+            return List.of(new Bank("901", lenderBank), new Bank("902", borrowerBank));
+        });
+    }
+
     private void available(long amount) {
         when(openBankingClient.getAvailableAmount(any(), eq(BORROWER_FINTECH))).thenAnswer(call -> {
             countInTransaction();
@@ -676,7 +726,12 @@ class RepaymentServiceTest {
     }
 
     private static String account(String fintechUseNum, String holderName) {
-        return "{\"fintechUseNum\":\"" + fintechUseNum + "\",\"bankCode\":\"901\",\"holderName\":\"" + holderName + "\"}";
+        return account(fintechUseNum, holderName, "901");
+    }
+
+    private static String account(String fintechUseNum, String holderName, String bankCode) {
+        return "{\"fintechUseNum\":\"" + fintechUseNum + "\",\"bankCode\":\"" + bankCode + "\",\"holderName\":\""
+                + holderName + "\"}";
     }
 
     private static void countInTransaction() {
