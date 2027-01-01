@@ -8,6 +8,7 @@ import com.br.trade.dto.openbanking.AccountBalanceResponse;
 import com.br.trade.dto.openbanking.AccountLinkRequest;
 import com.br.trade.dto.openbanking.AccountLinkResponse;
 import com.br.trade.dto.openbanking.AccountTransactionListResponse;
+import com.br.trade.dto.openbanking.BankStatusListResponse;
 import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
 import com.br.trade.dto.openbanking.TransferDepositRequest;
@@ -113,6 +114,17 @@ public class OpenBankingClient {
                 .uri("/v2.0/user/me?user_seq_no={userSeqNo}", userSeqNo), UserInfoResponse.class);
         if (!RSP_OK.equals(response.rspCode())) {
             log.error("오픈뱅킹 거절 user/me rsp_code={}", response.rspCode());
+            throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
+        }
+        return response.resList() == null ? List.of() : response.resList();
+    }
+
+    /** INT-OB-05 참가은행 상태조회. 은행마다 지금 상태를 주고, 거절(A0000이 아님)이면 500. */
+    public List<BankStatusListResponse.Bank> getBankStatuses() {
+        BankStatusListResponse response = call("INT-OB-05", restClient.get()
+                .uri("/v2.0/bank/status"), BankStatusListResponse.class);
+        if (!RSP_OK.equals(response.rspCode())) {
+            log.error("오픈뱅킹 거절 INT-OB-05 rsp_code={}", response.rspCode());
             throw new BusinessException(CommonErrorCode.INTERNAL_ERROR);
         }
         return response.resList() == null ? List.of() : response.resList();
