@@ -11,8 +11,10 @@ import com.br.common.event.ProcessedEvents;
 import com.br.trade.client.OpenBankingClient;
 import com.br.trade.client.UserClient;
 import com.br.trade.config.OpenBankingProperties;
+import com.br.trade.dto.openbanking.BankStatusListResponse.Bank;
 import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
+import com.br.trade.dto.openbanking.UserInfoResponse.Account;
 import com.br.trade.dto.transfer.TransferFault;
 import com.br.trade.dto.user.TransferAccountResponse;
 import com.br.trade.entity.TransferStep;
@@ -77,7 +79,7 @@ import tools.jackson.databind.json.JsonMapper;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnableConfigurationProperties(OpenBankingProperties.class)
 @Import({TransferService.class, TransferResultService.class, ResultClassifier.class,
-        BankTranIdGenerator.class, EventPublisher.class, ProcessedEvents.class})
+        BankStatusService.class, BankTranIdGenerator.class, EventPublisher.class, ProcessedEvents.class})
 @ImportAutoConfiguration(JacksonAutoConfiguration.class)
 @ExtendWith(OutputCaptureExtension.class)
 @Testcontainers
@@ -103,6 +105,8 @@ class TransferFaultServiceTest {
     TransferResultService resultService;
     @Autowired
     ResultClassifier resultClassifier;
+    @Autowired
+    BankStatusService bankStatusService;
     @Autowired
     TransferRepository transferRepository;
     @Autowired
@@ -141,13 +145,14 @@ class TransferFaultServiceTest {
                 .thenAnswer(bank(TransferStepType.DEPOSIT));
         when(openBankingClient.returnToSender(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
                 .thenAnswer(bank(TransferStepType.RETURN));
+        when(openBankingClient.getBankStatuses()).thenReturn(List.of(new Bank("901", "Y"), new Bank("902", "Y")));
         faultService = new TransferFaultService(clock);
         wire(faultService);
     }
 
     private void wire(TransferFaultService service) {
         sendService = new TransferSendService(transferRepository, openBankingClient, resultClassifier, resultService,
-                Optional.of(service));
+                bankStatusService, Optional.of(service));
         listener = new DisburseRequestedListener(transferService, sendService, jsonMapper,
                 new OpenBankingProperties(null, "http://localhost:9999", "fake-test-key-0000", null, null));
     }
@@ -304,6 +309,23 @@ class TransferFaultServiceTest {
         listener.on(record(SENDER, "[]")); // 일정이 없어 접수하지 못한다
         assertThat(sent).isEmpty();
 
+        disburse(SENDER);
+        assertSent("WITHDRAW REJECT, DEPOSIT null");
+    }
+
+    @Test
+    void 받는_은행_점검으로_막히면_켜_둔_장애가_남는다() {
+        jdbcClient.sql("INSERT IGNORE INTO tb_opbk_user_tkn_m (mbr_sn, opbk_user_no) VALUES (2, '9900000002')").update();
+        when(openBankingClient.getAccounts("9900000002"))
+                .thenReturn(List.of(new Account(RECEIVER_FINTECH, "902", "가짜은행 B", "902-***-***002", RECEIVER_NAME)));
+        when(openBankingClient.getBankStatuses()).thenReturn(List.of(new Bank("901", "Y"), new Bank("902", "E")));
+        faultService.start(SENDER, TransferStepType.WITHDRAW, TransferFault.REJECT);
+
+        disburse(SENDER);
+        assertThat(sent).isEmpty();
+        assertThat(transferRepository.findStatus(lastTransferId())).hasToString("Optional[FAILED]");
+
+        when(openBankingClient.getBankStatuses()).thenReturn(List.of(new Bank("901", "Y"), new Bank("902", "Y")));
         disburse(SENDER);
         assertSent("WITHDRAW REJECT, DEPOSIT null");
     }

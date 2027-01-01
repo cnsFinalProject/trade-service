@@ -8,15 +8,22 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import com.br.common.error.BusinessException;
+import com.br.common.error.CommonErrorCode;
 import com.br.trade.client.OpenBankingClient;
+import com.br.trade.dto.openbanking.BankStatusListResponse.Bank;
 import com.br.trade.dto.openbanking.TransferAnswer;
 import com.br.trade.dto.openbanking.TransferDelivery;
+import com.br.trade.dto.openbanking.UserInfoResponse.Account;
 import com.br.trade.repository.TransferStepRepository;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -64,6 +71,7 @@ class DisburseRequestedListenerTest {
     private static final String BORROWER_NAME = "가짜받음";
     private static final String LENDER_FINTECH = "120202699999999999999901";
     private static final String BORROWER_FINTECH = "120202699999999999999902";
+    private static final String BORROWER_SEQ_NO = "9900000002";
     private static final String ONE_ROW = "[{\"label\":\"1\",\"dueDate\":\"2027-01-31\",\"amount\":1000}]";
     private static final AtomicLong CONTRACT_IDS = new AtomicLong(1000);
 
@@ -89,6 +97,8 @@ class DisburseRequestedListenerTest {
     RecordInterceptor<Object, Object> recordInterceptor;
 
     private final List<String> bankCalls = new CopyOnWriteArrayList<>();
+    /** 은행 상태조회와 사용자정보조회를 부른 때에 트랜잭션이 있었는지. */
+    private final List<Boolean> inquiriesInTransaction = new CopyOnWriteArrayList<>();
     private long contractId;
 
     @BeforeEach
@@ -98,10 +108,17 @@ class DisburseRequestedListenerTest {
                 .thenAnswer(call -> succeed("출금", call));
         when(openBankingClient.deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any()))
                 .thenAnswer(call -> succeed("입금", call));
+        jdbcClient.sql("INSERT IGNORE INTO tb_opbk_user_tkn_m (mbr_sn, opbk_user_no) VALUES (2, ?)")
+                .param(BORROWER_SEQ_NO).update();
+        banks("Y", "Y");
+        accounts(new Account("120202699999999999999903", "901", "가짜은행 A", "901-***-***002", BORROWER_NAME),
+                new Account(BORROWER_FINTECH, "902", "가짜은행 B", "902-***-***002", BORROWER_NAME));
     }
 
     @AfterEach
-    void 로그에_이름과_핀테크이용번호가_없다(CapturedOutput output) {
+    void 로그에_이름과_핀테크이용번호와_사용자_번호가_없고_조회는_트랜잭션_밖에서_부른다(CapturedOutput output) {
+        assertThat(inquiriesInTransaction).doesNotContain(true);
+        assertThat(output.getAll()).doesNotContain(BORROWER_SEQ_NO);
         assertThat(output.getAll())
                 .doesNotContain(LENDER_NAME, BORROWER_NAME, LENDER_FINTECH, BORROWER_FINTECH);
     }
@@ -134,6 +151,78 @@ class DisburseRequestedListenerTest {
         verify(openBankingClient).deposit(any(), any(), anyLong(), eq(BORROWER_FINTECH),
                 eq(1000L), eq(1L),
                 eq(LENDER_NAME), isNull());
+        verify(openBankingClient).getBankStatuses();
+        verify(openBankingClient, never()).getAccounts(any());
+    }
+
+    @Test
+    void 받는_은행이_점검이면_출금하지_않고_끝내며_또_와도_늘지_않고_새_키로_다시_보내면_성공한다() {
+        banks("Y", "E");
+        String eventId = newId();
+        String body = event("T-" + contractId, newId(), ONE_ROW);
+
+        send(eventId, body);
+        send(eventId, body); // 같은 이벤트
+        send(newId(), body); // 다른 이벤트, 같은 멱등 키
+        waitUntilAllHandled();
+
+        assertThat(bankCalls).isEmpty();
+        assertThat(steps()).containsExactly("WITHDRAW 1 REJECTED 1000");
+        long transferId = jdbcClient.sql("""
+                SELECT sn FROM tb_rmt_t WHERE ctrt_sn = ? AND stts_cd = 'FAILED'
+                   AND fail_cd = 'BANK_MAINTENANCE' AND cmptn_dt IS NULL""")
+                .param(contractId).query(Long.class).single();
+        assertThat(jdbcClient.sql("SELECT COUNT(*) FROM tb_rpmt_inst_d WHERE ctrt_sn = ?").param(contractId)
+                .query(Long.class).single()).isZero();
+        assertThat(events(contractId)).containsExactly("{\"requestNo\":\"T-" + contractId + "\",\"transferId\":" + transferId
+                + ",\"contractId\":" + contractId + ",\"result\":\"FAILED\","
+                + "\"failureCode\":\"BANK_MAINTENANCE\",\"depositedAt\":null}");
+        verify(openBankingClient).getBankStatuses();
+
+        banks("Y", "Y");
+        send(newId(), event("T-again-" + contractId, newId(), ONE_ROW));
+        await().until(() -> events(contractId).size() == 2);
+
+        assertThat(events(contractId).getLast()).contains("\"SUCCEEDED\"");
+    }
+
+    @Test
+    void 보내는_은행만_점검이면_막지_않고_출금을_보낸다() {
+        banks("E", "Y");
+
+        send(newId(), event("T-" + contractId, newId(), ONE_ROW));
+        await().until(() -> !events(contractId).isEmpty());
+
+        assertThat(bankCalls).first().asString().startsWith("출금");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"상태조회 실패", "빈 상태 목록", "사용자정보조회 실패", "짝 없음", "계좌가 목록에 없음", "은행 코드가 상태 목록에 없음"})
+    void 받는_은행을_확인하지_못하면_WARN을_남기고_그대로_보낸다(String reason, CapturedOutput output) {
+        banks("Y", "E");
+        switch (reason) {
+            case "상태조회 실패" -> doThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE))
+                    .when(openBankingClient).getBankStatuses();
+            case "빈 상태 목록" -> doReturn(List.of()).when(openBankingClient).getBankStatuses();
+            case "사용자정보조회 실패" -> doThrow(new IllegalStateException("예외 문장"))
+                    .when(openBankingClient).getAccounts(any());
+            case "짝 없음" -> jdbcClient.sql("DELETE FROM tb_opbk_user_tkn_m WHERE mbr_sn = 2").update();
+            case "계좌가 목록에 없음" -> accounts();
+            default -> accounts(new Account(BORROWER_FINTECH, "903", "가짜은행 C", "903-***-***002", BORROWER_NAME));
+        }
+
+        send(newId(), event("T-" + contractId, newId(), ONE_ROW));
+        await().until(() -> !events(contractId).isEmpty());
+        waitUntilAllHandled();
+
+        assertThat(events(contractId)).singleElement().asString().contains("\"SUCCEEDED\"");
+        assertThat(steps()).containsExactly("WITHDRAW 1 SUCCEEDED 1000", "DEPOSIT 1 SUCCEEDED 1000");
+        long transferId = jdbcClient.sql("SELECT sn FROM tb_rmt_t WHERE ctrt_sn = ?").param(contractId)
+                .query(Long.class).single();
+        assertThat(output.getAll()).containsOnlyOnce("확인하지 못해 그대로 보냄 transferId=" + transferId + " ")
+                .containsPattern("WARN .*BankStatusService .*transferId=" + transferId).doesNotContain("예외 문장");
+        // 리스너가 예외를 던지면 불린다. 던지지 않으면 DLT로 가지 않는다
+        verify(recordInterceptor, never()).failure(any(), any(), any());
     }
 
     @Test
@@ -187,6 +276,7 @@ class DisburseRequestedListenerTest {
         assertThat(events(contractId)).singleElement().asString().contains("\"SUCCEEDED\"");
         verify(openBankingClient, times(1)).withdraw(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any(), any());
         verify(openBankingClient, times(1)).deposit(any(), any(), anyLong(), any(), anyLong(), anyLong(), any(), any());
+        verify(openBankingClient, times(1)).getBankStatuses();
         verifyNoMoreInteractions(openBankingClient);
     }
 
@@ -235,6 +325,21 @@ class DisburseRequestedListenerTest {
         assertThat(output.getAll()).doesNotContain("가짜비밀", "\"requestNo\"");
         assertThat(events(contractId)).isEmpty();
         verifyNoInteractions(openBankingClient);
+    }
+
+    /** 보내는 사람은 901, 받는 사람은 902다. */
+    private void banks(String lenderBank, String borrowerBank) {
+        doAnswer(call -> inquiry(List.of(new Bank("901", lenderBank), new Bank("902", borrowerBank))))
+                .when(openBankingClient).getBankStatuses();
+    }
+
+    private void accounts(Account... accounts) {
+        doAnswer(call -> inquiry(List.of(accounts))).when(openBankingClient).getAccounts(BORROWER_SEQ_NO);
+    }
+
+    private <T> T inquiry(T answer) {
+        inquiriesInTransaction.add(TransactionSynchronizationManager.isActualTransactionActive());
+        return answer;
     }
 
     private TransferAnswer succeed(String name, InvocationOnMock call) {

@@ -63,7 +63,7 @@ import org.testcontainers.utility.DockerImageName;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @EnableConfigurationProperties(OpenBankingProperties.class)
 @Import({TransferService.class, TransferSendService.class, TransferResultService.class, ResultClassifier.class,
-        BankTranIdGenerator.class, EventPublisher.class, ProcessedEvents.class})
+        BankStatusService.class, BankTranIdGenerator.class, EventPublisher.class, ProcessedEvents.class})
 @ImportAutoConfiguration(JacksonAutoConfiguration.class)
 @ExtendWith(OutputCaptureExtension.class)
 @Testcontainers
