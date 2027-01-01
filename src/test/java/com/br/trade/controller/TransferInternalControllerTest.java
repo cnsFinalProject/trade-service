@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -16,6 +17,7 @@ import com.br.common.error.BusinessException;
 import com.br.common.error.CommonErrorCode;
 import com.br.trade.client.OpenBankingClient;
 import com.br.trade.client.UserClient;
+import com.br.trade.dto.openbanking.BankStatusListResponse.Bank;
 import com.br.trade.dto.user.TransferAccountResponse;
 import com.br.trade.entity.Transfer;
 import com.br.trade.entity.TransferKind;
@@ -27,6 +29,7 @@ import com.br.trade.repository.TransferStepRepository;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.OptionalLong;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +38,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -100,6 +104,7 @@ class TransferInternalControllerTest {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             return new TransferAccountResponse(FINTECH_USE_NUM, "901", NAME);
         });
+        banks("Y", "Y");
         available(PLENTY);
     }
 
@@ -125,6 +130,43 @@ class TransferInternalControllerTest {
         available(available);
 
         assertAnswer(precheck(1000), ok, reason);
+    }
+
+    @Test
+    void 보내는_사람_은행이_점검이면_잔액조회를_부르지_않고_BANK_MAINTENANCE다(CapturedOutput output) throws Exception {
+        banks("E", "Y");
+
+        assertAnswer(precheck(1000), false, "BANK_MAINTENANCE");
+        verify(openBankingClient).getBankStatuses();
+        verify(openBankingClient, never()).getAvailableAmount(any(), any());
+        assertThat(output).containsOnlyOnce("userId=7 reason=BANK_MAINTENANCE");
+    }
+
+    @Test
+    void 다른_은행만_점검이면_통과한다() throws Exception {
+        banks("Y", "E");
+
+        assertAnswer(precheck(1000), true, null);
+    }
+
+    @Test
+    void 은행_상태를_받지_못하면_통과가_아니라_503이다() throws Exception {
+        when(openBankingClient.getBankStatuses())
+                .thenThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE));
+
+        assertUnavailable(precheck(1000));
+        verify(openBankingClient, never()).getAvailableAmount(any(), any());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "903"})
+    void 은행_코드가_없거나_목록에_없으면_점검이_아니라_503이다(String bankCode) throws Exception {
+        when(userClient.getTransferAccount(USER_ID))
+                .thenReturn(new TransferAccountResponse(FINTECH_USE_NUM, bankCode, NAME));
+
+        assertUnavailable(precheck(1000));
+        verify(openBankingClient, never()).getAvailableAmount(any(), any());
     }
 
     @Test
@@ -248,6 +290,13 @@ class TransferInternalControllerTest {
                 .thenThrow(new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE));
 
         assertUnavailable(precheck(1000));
+    }
+
+    private void banks(String bankA, String bankB) {
+        when(openBankingClient.getBankStatuses()).thenAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return List.of(new Bank("901", bankA), new Bank("902", bankB));
+        });
     }
 
     private void available(long amount) {

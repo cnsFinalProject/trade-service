@@ -101,13 +101,13 @@ public class RepaymentService {
         }
         transferService.requireRepayable(installment, request.amount(), Instant.now());
 
-        Party borrower = getParty(userId, installmentId);
-        Party lender = getParty(lenderId, installmentId);
+        TransferAccountResponse borrower = getAccount(userId, installmentId);
+        TransferAccountResponse lender = getAccount(lenderId, installmentId);
         if (borrower.fintechUseNum().equals(lender.fintechUseNum())) {
             throw new BusinessException(TradeErrorCode.SAME_ACCOUNT);
         }
         TransferPrecheckResponse precheck =
-                transferPrecheckService.precheck(userId, installment.getAmount(), borrower::fintechUseNum);
+                transferPrecheckService.precheck(userId, installment.getAmount(), () -> borrower, lender.bankCode());
         if (!precheck.ok()) {
             throw new BusinessException(switch (precheck.reason()) {
                 case INSUFFICIENT_BALANCE -> TradeErrorCode.INSUFFICIENT_BALANCE;
@@ -118,11 +118,12 @@ public class RepaymentService {
         consumeApproval(new PinApprovalConsumeRequest(request.approvalToken(), userId,
                 PinApprovalConsumeRequest.Purpose.REPAY, installmentId, idemKey));
         return transferService.acceptRepayment(
-                new TransferRepayRequest(idemKey, contractId, installmentId, request.amount(), borrower, lender),
+                new TransferRepayRequest(idemKey, contractId, installmentId, request.amount(),
+                        toParty(userId, borrower), toParty(lenderId, lender)),
                 Instant.now());
     }
 
-    private Party getParty(long userId, long installmentId) {
+    private TransferAccountResponse getAccount(long userId, long installmentId) {
         Consumer<String> logFailure = reason -> log.warn(
                 "주계좌를 받지 못해 갚기를 접수하지 않음 installmentId={} userId={} {}", installmentId, userId, reason);
         TransferAccountResponse account = primaryAccountService.get(userId, logFailure);
@@ -131,7 +132,11 @@ public class RepaymentService {
             logFailure.accept("예금주가 비었거나 50자를 넘음");
             throw new BusinessException(CommonErrorCode.UPSTREAM_UNAVAILABLE);
         }
-        return new Party(userId, account.fintechUseNum(), name);
+        return account;
+    }
+
+    private static Party toParty(long userId, TransferAccountResponse account) {
+        return new Party(userId, account.fintechUseNum(), account.holderName());
     }
 
     /** 답을 못 받으면 토큰이 쓰였는지 모른다. operationId가 멱등 키라 같은 키 · 같은 토큰으로 다시 오면 user가 첫 결과를 준다. */
